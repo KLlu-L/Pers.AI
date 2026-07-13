@@ -64,15 +64,9 @@ type ApiKeyProviderCapabilities = {
   providers: ReadonlyMap<string, boolean>;
   resolveProvider(provider: string): string;
 };
-type ModelsListResult = {
-  models: ModelsListEntryWithCapabilities[];
-  catalogMode?: "replace";
-};
 type ModelsListAvailability = ModelAuthAvailability;
 type ModelsListEntryEvaluation = ModelAuthAvailabilityEvaluation;
-
 let loggedSlowModelsListCatalog = false;
-
 // Unknown views are rejected by protocol validation first; this helper keeps the
 // handler default explicit for older clients that omit the field.
 function resolveModelsListView(params: Record<string, unknown>): ModelsListView {
@@ -447,7 +441,6 @@ function apiKeyProviderCapabilities(params: {
   }
   return { providers: capabilities, resolveProvider };
 }
-
 export async function buildModelsListResult(params: {
   context: GatewayRequestContext;
   agentId?: string;
@@ -458,7 +451,7 @@ export async function buildModelsListResult(params: {
   };
   catalogProjector?: ReturnType<typeof createGatewayAgentModelCatalogProjector>;
   routeResolverFactory?: typeof createOpenAIModelRoutesResolver;
-}): Promise<ModelsListResult> {
+}): Promise<{ models: ModelsListEntryWithCapabilities[]; catalogMode?: "replace" }> {
   const cfg = params.context.getRuntimeConfig();
   const agentId = params.agentId ?? resolveDefaultAgentId(cfg);
   const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId) ?? resolveDefaultAgentWorkspaceDir();
