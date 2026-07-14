@@ -21,6 +21,7 @@ const contextTestState = vi.hoisted(() => {
     runtimeConfigSnapshot: null as OpenClawConfig | null,
     runtimeConfigSourceSnapshot: null as OpenClawConfig | null,
     loadModelCatalog: vi.fn(async () => state.discoveredModels),
+    loadManifestModelCatalog: vi.fn(() => state.staticCatalogModels),
     loadStaticCatalog: vi.fn(async () => state.staticCatalogModels),
   };
   return state;
@@ -39,6 +40,7 @@ vi.mock("../config/runtime-source-projection.js", () => ({
 
 vi.mock("./model-catalog.runtime.js", () => ({
   loadModelCatalog: contextTestState.loadModelCatalog,
+  loadManifestModelCatalog: contextTestState.loadManifestModelCatalog,
 }));
 
 vi.mock("./embedded-agent-runner/model.static-catalog.js", () => ({
@@ -132,6 +134,10 @@ describe("lookupContextTokens", () => {
     contextTestState.runtimeConfigSnapshot = null;
     contextTestState.runtimeConfigSourceSnapshot = null;
     contextTestState.loadModelCatalog.mockClear();
+    contextTestState.loadManifestModelCatalog.mockClear();
+    contextTestState.loadManifestModelCatalog.mockImplementation(
+      () => contextTestState.staticCatalogModels,
+    );
     contextTestState.loadStaticCatalog.mockClear();
     contextTestState.loadStaticCatalog.mockImplementation(
       async () => contextTestState.staticCatalogModels,
@@ -342,6 +348,7 @@ describe("lookupContextTokens", () => {
     expect(contextTestState.loadModelCatalog).toHaveBeenCalledWith({
       config,
       readOnly: true,
+      readOnlyManifestMode: "exclude",
     });
     expect(lookupContextTokens("anthropic/claude-opus-4.7-20260219")).toBe(
       ANTHROPIC_CONTEXT_1M_TOKENS,
@@ -364,6 +371,7 @@ describe("lookupContextTokens", () => {
     expect(contextTestState.loadModelCatalog).toHaveBeenCalledWith({
       config,
       readOnly: true,
+      readOnlyManifestMode: "exclude",
     });
     expect(
       lookupContextTokens("anthropic/claude-opus-4.7-20260219", { allowAsyncLoad: false }),
@@ -432,6 +440,56 @@ describe("lookupContextTokens", () => {
     expect(lookupContextTokens("gemini-3.1-pro-preview")).toBe(1_048_576);
   });
 
+  it("keeps verified catalog budgets ahead of bundled static fallbacks", async () => {
+    mockContextDeps({
+      getRuntimeConfig: () => ({}),
+      discoveredModels: [
+        { id: "gpt-5.6-sol", provider: "github-copilot", contextTokens: 922_000 },
+        { id: "gpt-5.6-sol", provider: "other-provider", contextTokens: 64_000 },
+        {
+          id: "github-copilot/claude-opus-4.8",
+          provider: "github-copilot",
+          contextTokens: 936_000,
+        },
+        {
+          id: "mai-code-1-flash-picker",
+          provider: "github-copilot",
+          contextTokens: 128_000,
+        },
+      ],
+    });
+    contextTestState.staticCatalogModels = [
+      { id: "gpt-5.6-sol", provider: "github-copilot", contextWindow: 128_000 },
+      { id: "claude-opus-4.8", provider: "github-copilot", contextWindow: 128_000 },
+      {
+        id: "github-copilot/mai-code-1-flash-picker",
+        provider: "github-copilot",
+        contextWindow: 64_000,
+      },
+      { id: "offline-model", provider: "github-copilot", contextWindow: 64_000 },
+    ];
+
+    const { lookupContextTokens, resolveContextTokensForModel } = await importContextModule();
+    lookupContextTokens("gpt-5.6-sol");
+    await flushAsyncWarmup();
+
+    expect(resolveContextTokensForModel({ provider: "github-copilot", model: "gpt-5.6-sol" })).toBe(
+      922_000,
+    );
+    expect(
+      resolveContextTokensForModel({ provider: "github-copilot", model: "claude-opus-4.8" }),
+    ).toBe(936_000);
+    expect(
+      resolveContextTokensForModel({
+        provider: "github-copilot",
+        model: "mai-code-1-flash-picker",
+      }),
+    ).toBe(128_000);
+    expect(
+      resolveContextTokensForModel({ provider: "github-copilot", model: "offline-model" }),
+    ).toBe(64_000);
+  });
+
   it("keeps persisted context metadata when provider static warmup fails", async () => {
     mockDiscoveryDeps([
       {
@@ -447,6 +505,25 @@ describe("lookupContextTokens", () => {
     await flushAsyncWarmup();
 
     expect(lookupContextTokens("claude-sonnet")).toBe(654_321);
+  });
+
+  it("keeps persisted context metadata when manifest fallback loading throws", async () => {
+    mockDiscoveryDeps([
+      {
+        id: "gpt-5.6-sol",
+        provider: "github-copilot",
+        contextTokens: 922_000,
+      },
+    ]);
+    contextTestState.loadManifestModelCatalog.mockImplementationOnce(() => {
+      throw new Error("manifest unavailable");
+    });
+
+    const { lookupContextTokens } = await importContextModule();
+    lookupContextTokens("gpt-5.6-sol");
+    await flushAsyncWarmup();
+
+    expect(lookupContextTokens("gpt-5.6-sol")).toBe(922_000);
   });
 
   it("uses projected source config for a cloned runtime config", async () => {

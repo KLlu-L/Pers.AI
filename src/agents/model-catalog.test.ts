@@ -1232,6 +1232,57 @@ describe("loadModelCatalog", () => {
     expect(augmentCatalogMock).not.toHaveBeenCalled();
   });
 
+  it("can load persisted read-only rows without overlaying manifest metadata", async () => {
+    readFileMock.mockResolvedValueOnce(
+      JSON.stringify({
+        providers: {
+          "github-copilot": {
+            models: [
+              {
+                id: "claude-opus-4.8",
+                name: "Claude Opus 4.8 Live",
+                contextWindow: 1_000_000,
+              },
+            ],
+          },
+        },
+      }),
+    );
+    currentPluginMetadataSnapshotMock.mockReturnValue({
+      ...emptyPluginMetadataSnapshot(),
+      plugins: [
+        {
+          id: "github-copilot",
+          origin: "bundled",
+          providers: ["github-copilot"],
+          modelCatalog: {
+            providers: {
+              "github-copilot": {
+                models: [
+                  {
+                    id: "claude-opus-4.8",
+                    name: "Claude Opus 4.8",
+                    contextWindow: 128_000,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    const result = await loadModelCatalog({
+      config: {} as OpenClawConfig,
+      readOnly: true,
+      readOnlyManifestMode: "exclude",
+    });
+
+    expect(requireCatalogEntry(result, "github-copilot", "claude-opus-4.8").contextWindow).toBe(
+      1_000_000,
+    );
+  });
+
   it("normalizes persisted read-only catalog rows with manifest model id policies", async () => {
     currentPluginMetadataSnapshotMock.mockReturnValue(modelIdNormalizationSnapshot());
     readFileMock.mockResolvedValueOnce(

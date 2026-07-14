@@ -92,6 +92,7 @@ export type LoadModelCatalogParams = {
   useCache?: boolean;
   cacheOnly?: boolean;
   readOnly?: boolean;
+  readOnlyManifestMode?: "overlay" | "exclude";
   metadataSnapshot?: PluginMetadataSnapshot;
   workspaceDir?: string;
 };
@@ -540,6 +541,7 @@ async function loadReadOnlyPersistedProviderRows(
 async function loadReadOnlyPersistedModelCatalog(params?: {
   config?: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
+  readOnlyManifestMode?: "overlay" | "exclude";
 }): Promise<ModelCatalogSnapshot> {
   const cfg = params?.config ?? getRuntimeConfig();
   const agentDir = resolveDefaultAgentDir(cfg);
@@ -601,17 +603,19 @@ async function loadReadOnlyPersistedModelCatalog(params?: {
   if (models.length === 0) {
     throw new Error("persisted model catalog has no usable model rows");
   }
-  try {
-    const manifestModels = loadManifestModelCatalog({
-      config: cfg,
-      env: process.env,
-      fallbackToMetadataScan: false,
-      metadataSnapshot: getMetadataSnapshot(),
-    });
-    mergeCatalogRouteVariants(routeVariants, manifestModels);
-    mergeCatalogEntries(models, manifestModels);
-  } catch {
-    // Persisted rows are still valid when manifest metadata is temporarily unavailable.
+  if (params?.readOnlyManifestMode !== "exclude") {
+    try {
+      const manifestModels = loadManifestModelCatalog({
+        config: cfg,
+        env: process.env,
+        fallbackToMetadataScan: false,
+        metadataSnapshot: getMetadataSnapshot(),
+      });
+      mergeCatalogRouteVariants(routeVariants, manifestModels);
+      mergeCatalogEntries(models, manifestModels);
+    } catch {
+      // Persisted rows are still valid when manifest metadata is temporarily unavailable.
+    }
   }
   const configuredModels = buildConfiguredModelCatalog({
     cfg,
@@ -638,23 +642,26 @@ function hasConfiguredProviderRowsNeedingManifestLookup(cfg: OpenClawConfig): bo
 function loadReadOnlyStaticModelCatalog(params?: {
   config?: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
+  readOnlyManifestMode?: "overlay" | "exclude";
 }): ModelCatalogSnapshot {
   const cfg = params?.config ?? getRuntimeConfig();
   const models: ModelCatalogEntry[] = [];
   const routeVariants = createModelCatalogRouteVariantCollector();
-  try {
-    const manifestModels = loadManifestModelCatalog({
-      config: cfg,
-      env: process.env,
-      fallbackToMetadataScan: false,
-      metadataSnapshot: params?.metadataSnapshot,
-    });
-    mergeCatalogRouteVariants(routeVariants, manifestModels);
-    mergeCatalogEntries(models, manifestModels);
-  } catch (error) {
-    if (!hasLoggedReadOnlyStaticCatalogError) {
-      hasLoggedReadOnlyStaticCatalogError = true;
-      log.warn(`Failed to load read-only manifest model catalog: ${String(error)}`);
+  if (params?.readOnlyManifestMode !== "exclude") {
+    try {
+      const manifestModels = loadManifestModelCatalog({
+        config: cfg,
+        env: process.env,
+        fallbackToMetadataScan: false,
+        metadataSnapshot: params?.metadataSnapshot,
+      });
+      mergeCatalogRouteVariants(routeVariants, manifestModels);
+      mergeCatalogEntries(models, manifestModels);
+    } catch (error) {
+      if (!hasLoggedReadOnlyStaticCatalogError) {
+        hasLoggedReadOnlyStaticCatalogError = true;
+        log.warn(`Failed to load read-only manifest model catalog: ${String(error)}`);
+      }
     }
   }
 

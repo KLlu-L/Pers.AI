@@ -55,9 +55,21 @@ const loadStaticModelCatalogRuntime = () =>
 export function applyDiscoveredContextWindows(params: {
   cache: Map<string, number>;
   models: ModelEntry[];
+  mode?: "minimum" | "fallback";
 }) {
+  const mode = params.mode ?? "minimum";
+  const fallbackProtectedKeys = mode === "fallback" ? new Set(params.cache.keys()) : undefined;
   const cacheMinimum = (key: string, contextTokens: number) => {
     const existing = params.cache.get(key);
+    if (mode === "fallback") {
+      if (fallbackProtectedKeys?.has(key)) {
+        return;
+      }
+      if (existing === undefined || contextTokens < existing) {
+        params.cache.set(key, contextTokens);
+      }
+      return;
+    }
     if (existing === undefined || contextTokens < existing) {
       params.cache.set(key, contextTokens);
     }
@@ -209,23 +221,38 @@ export function ensureContextWindowCacheLoaded(cfgOverride?: OpenClawConfig): Pr
         return;
       }
       try {
-        // Read-only catalog loading overlays current config and manifest rows
-        // onto persisted discovery without rewriting models.json.
-        const [{ loadModelCatalog }, { loadBundledProviderStaticCatalogContextModels }] =
-          await Promise.all([loadModelCatalogRuntime(), loadStaticModelCatalogRuntime()]);
-        const [modelsResult, providerStaticModelsResult] = await Promise.allSettled([
-          loadModelCatalog({ config: cfg, readOnly: true }),
-          loadBundledProviderStaticCatalogContextModels({ cfg }),
-        ]);
+        // Keep persisted discovery separate from bundled metadata so stale
+        // manifest limits cannot lower a verified provider-owned budget.
+        const [
+          { loadManifestModelCatalog, loadModelCatalog },
+          { loadBundledProviderStaticCatalogContextModels },
+        ] = await Promise.all([loadModelCatalogRuntime(), loadStaticModelCatalogRuntime()]);
+        const [modelsResult, manifestModelsResult, providerStaticModelsResult] =
+          await Promise.allSettled([
+            loadModelCatalog({ config: cfg, readOnly: true, readOnlyManifestMode: "exclude" }),
+            Promise.resolve().then(() =>
+              loadManifestModelCatalog({ config: cfg, env: process.env }),
+            ),
+            loadBundledProviderStaticCatalogContextModels({ cfg }),
+          ]);
         if (CONTEXT_WINDOW_RUNTIME_STATE.generation !== generation) {
           return;
         }
         const models = modelsResult.status === "fulfilled" ? modelsResult.value : [];
+        const manifestModels =
+          manifestModelsResult.status === "fulfilled" ? manifestModelsResult.value : [];
         const providerStaticModels =
           providerStaticModelsResult.status === "fulfilled" ? providerStaticModelsResult.value : [];
         applyDiscoveredContextWindows({
           cache: stagedTokenCache,
-          models: [...models, ...providerStaticModels],
+          models,
+        });
+        // Bundled metadata is an offline fallback. It must not lower verified
+        // provider discovery for the same model when both sources are present.
+        applyDiscoveredContextWindows({
+          cache: stagedTokenCache,
+          models: [...manifestModels, ...providerStaticModels],
+          mode: "fallback",
         });
       } catch {
         // If model discovery fails, continue with config overrides only.
