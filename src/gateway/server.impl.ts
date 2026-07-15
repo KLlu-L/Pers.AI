@@ -41,6 +41,16 @@ import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef } from "../config/types.secrets.js";
 import { getActiveCronJobCount } from "../cron/active-jobs.js";
+import { createNodeModeReadinessEvidenceResolver } from "../hosting/node-mode.js";
+import {
+  buildHostingProfileConditions,
+  requiredCriteriaForHostingProfile,
+  resolveHostingProfile,
+} from "../hosting/profiles.js";
+import {
+  resolveRuntimeActivationIdentity,
+  type RuntimeActivationIdentity,
+} from "../hosting/runtime-activation.js";
 import { normalizeDevicePublicKeyBase64Url } from "../infra/device-identity.js";
 import {
   listDevicePairing,
@@ -48,12 +58,6 @@ import {
   resolveEffectiveOperatorDeviceIdentity,
   type EffectiveOperatorDeviceIdentity,
 } from "../infra/device-pairing.js";
-import { createNodeModeReadinessEvidenceResolver } from "../hosting/node-mode.js";
-import {
-  buildHostingProfileConditions,
-  requiredCriteriaForHostingProfile,
-  resolveHostingProfile,
-} from "../hosting/profiles.js";
 import {
   isDiagnosticsEnabled,
   setDiagnosticsEnabledForProcess,
@@ -122,8 +126,8 @@ import {
 import { isLoopbackHost } from "./net.js";
 import { disposeNodeConnectionNotifications } from "./node-connection-notifications.js";
 import { createNodeReapprovalCoordinator } from "./node-reapproval-coordinator.js";
-import { clearNodeWakeState } from "./node-wake-state.js";
 import type { NodeSession } from "./node-registry.js";
+import { clearNodeWakeState } from "./node-wake-state.js";
 import {
   mergeActivationSectionsIntoRuntimeConfig,
   resolveGatewayReloadPluginActivationCandidate,
@@ -575,6 +579,8 @@ export type GatewayServer = {
 };
 
 export type GatewayServerOptions = {
+  /** Runtime identity reported through readiness and status. */
+  runtimeActivationIdentity?: RuntimeActivationIdentity;
   /**
    * Bind address policy for the Gateway WebSocket/HTTP server.
    * - loopback: 127.0.0.1
@@ -1301,18 +1307,33 @@ export async function startGatewayServer(
       isTruthyEnvValue(process.env.OPENCLAW_SKIP_PROVIDERS),
   });
   const resolveSelectedReadiness = createSelectedReadinessResolver();
+  const resolveNodeModeReadiness = createNodeModeReadinessEvidenceResolver();
+  let listConnectedNodesForReadiness: () => NodeSession[] = () => [];
   const evaluateRuntimeReadiness = async () => {
     const config = getRuntimeConfig();
     const profile = resolveHostingProfile({ config, env: process.env });
     const auth = getResolvedAuth();
-    const profileConditions = buildHostingProfileConditions(profile, {
-      bind: opts.bind ?? config.gateway?.bind ?? "loopback",
-      bindHost,
-      port,
-      authMode: auth.mode,
-      trustedProxyUserHeader: auth.trustedProxy?.userHeader,
-      trustedProxyCount: config.gateway?.trustedProxies?.length ?? 0,
-    });
+    const nodeMode =
+      profile === "node-mode"
+        ? await resolveNodeModeReadiness({
+            config,
+            connectedNodes: listConnectedNodesForReadiness(),
+          })
+        : undefined;
+    const profileConditions = profile
+      ? buildHostingProfileConditions(
+          profile,
+          {
+            bind: opts.bind ?? config.gateway?.bind ?? "loopback",
+            bindHost,
+            port,
+            authMode: auth.mode,
+            trustedProxyUserHeader: auth.trustedProxy?.userHeader,
+            trustedProxyCount: config.gateway?.trustedProxies?.length ?? 0,
+          },
+          nodeMode,
+        )
+      : [];
     const additionalConditions = await resolveSelectedReadiness({
       config,
       registry: pluginRegistry,
@@ -1323,6 +1344,7 @@ export async function startGatewayServer(
       configLoaded: true,
       gateway: "responding",
       plugins: buildGatewayPluginReadinessInput(pluginRegistry),
+      activation: runtimeActivationIdentity,
       additionalConditions: [...profileConditions, ...additionalConditions],
     });
   };
@@ -1519,6 +1541,7 @@ export async function startGatewayServer(
       removeRemoteNodeInfoForConnection(nodeId, connId);
     },
   });
+  listConnectedNodesForReadiness = () => nodeRegistry.listConnected();
   const { createWatchNodeHttpRuntime } = await import("./watch-node-http.js");
   const watchNodeHttpRuntime = createWatchNodeHttpRuntime({
     nodeRegistry,
