@@ -86,6 +86,7 @@ export function collectTtsApiKeyAssignments(params: {
           pathPrefix: `${params.pathPrefix}.personas.${personaId}`,
           defaults: params.defaults,
           context: params.context,
+          contract: params.tts,
           active: params.active,
           inactiveReason: params.inactiveReason,
         });
