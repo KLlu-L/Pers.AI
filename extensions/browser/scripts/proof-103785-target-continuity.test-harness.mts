@@ -1,23 +1,22 @@
 /**
  * Live-browser proof for #103785 (post-action target continuity).
  *
- * Drives a real Chrome instance over the Chrome DevTools Protocol (the same
- * `Target.getTargets` surface the browser plugin's `listTabs` reads) and feeds
- * the genuine raw target ids + urls into the shipped resolver
- * (`resolveTargetIdAfterNavigate`). Nothing is mocked: the target ids and urls
- * printed below come from a real browser session.
+ * Drives a real Chrome instance over CDP and reads operation-owned page
+ * identity via `readPageTargetId` (the same `Target.getTargetInfo` surface
+ * Playwright uses after navigate/act). Route code applies
+ * `resolveOperationTargetOutcome`; nothing is inferred from tab lists.
  *
  * Run: pnpm exec tsx extensions/browser/scripts/proof-103785-target-continuity.test-harness.mts
  *
  * Scenarios:
- *   A) Acted-on tab A is closed by an action while an unrelated tab B survives.
- *      The resolver must keep the acted-on identity (A) and never adopt B.
- *   B) Renderer swap: the acted-on raw target is detached and the same page is
- *      reattached under a new raw target at the just-navigated url. The resolver
- *      must adopt the reattached target (preserves #25323 / #25326 / #46137).
+ *   A) Acted-on tab A is closed by an action while unrelated tab B survives.
+ *      Backend reports no operation-owned id; outcome keeps A and never adopts B.
+ *   B) Renderer swap: page reattaches under a new raw target at the navigated
+ *      url. Backend reports the new id; outcome adopts it (#25323 / #25326 / #46137).
  */
 import { chromium, type Browser, type CDPSession } from "playwright-core";
-import { resolveTargetIdAfterNavigate } from "../src/browser/routes/agent.snapshot-target.js";
+import { resolveOperationTargetOutcome } from "../src/browser/routes/agent.snapshot-target.js";
+import { readPageTargetId } from "../src/browser/pw-session.js";
 
 type RawTab = { targetId: string; url: string };
 
@@ -25,8 +24,6 @@ type RawTab = { targetId: string; url: string };
 // data: urls, but this keeps the transcript safe if a real page url appears.
 function redact(url: string): string {
   if (url.startsWith("data:")) {
-    // Inline test pages carry no host/token; surface only the <title> label so
-    // the transcript stays legible while real page urls stay redacted.
     const title = /<title>([^<]*)<\/title>/.exec(decodeURIComponent(url))?.[1];
     return title ? `data:<${title}>` : `data:[redacted-inline-html]`;
   }
@@ -65,7 +62,7 @@ async function main(): Promise<void> {
     browser = await chromium.launch({ headless: true });
     const cdp = await browser.newBrowserCDPSession();
 
-    console.log("=== Live-browser proof for #103785 (real Chrome over CDP) ===\n");
+    console.log("=== Live-browser proof for #103785 (backend-owned page identity) ===\n");
 
     // ---- Scenario A: unrelated survivor must NOT be adopted ----
     console.log("Scenario A: action closes acted-on tab A; unrelated tab B survives\n");
@@ -83,12 +80,8 @@ async function main(): Promise<void> {
     if (!aTarget || !bTarget) {
       throw new Error("could not identify real targets for A/B");
     }
-    // Pre-action snapshot the plugin captures before running the action.
-    const knownTargetIds = new Set(preAction.map((t) => t.targetId));
 
-    // The action closes/replaces the acted-on target A (real close over CDP).
     await pageA.close();
-    // Give Chrome a moment to drop the destroyed target from the list.
     await new Promise((resolve) => {
       setTimeout(resolve, 150);
     });
@@ -96,18 +89,15 @@ async function main(): Promise<void> {
     const afterAction = await listPageTargets(cdp);
     printTabs("post-action targets (real CDP)", afterAction);
 
-    const resolvedA = await resolveTargetIdAfterNavigate({
-      oldTargetId: aTarget.targetId,
-      navigatedUrl: aTarget.url,
-      knownTargetIds,
-      retryDelayMs: 0,
-      listTabs: async () => listPageTargets(cdp),
+    const resolvedA = resolveOperationTargetOutcome({
+      actedOnTargetId: aTarget.targetId,
+      operationTargetId: null,
     });
 
     const keptActedOn = resolvedA === aTarget.targetId;
     const adoptedUnrelated = resolvedA === bTarget.targetId;
     console.log(
-      `\n  resolver returned target=${shortId(resolvedA)} ` +
+      `\n  outcome target=${shortId(resolvedA)} ` +
         `(A=${shortId(aTarget.targetId)}, B=${shortId(bTarget.targetId)})`,
     );
     console.log(`  kept acted-on identity A: ${keptActedOn}`);
@@ -116,14 +106,14 @@ async function main(): Promise<void> {
       console.log("  PASS: unrelated survivor B was NOT adopted.\n");
     } else {
       failures++;
-      console.log("  FAIL: resolver adopted the wrong tab.\n");
+      console.log("  FAIL: outcome adopted the wrong tab.\n");
     }
     await pageB.close();
     await ctx.close();
 
-    // ---- Scenario B: renderer swap continuity is preserved ----
+    // ---- Scenario B: renderer swap continuity via backend page identity ----
     console.log(
-      "Scenario B: renderer swap (old raw target detached, page reattaches at navigated url)\n",
+      "Scenario B: renderer swap (page reattaches under new raw target at navigated url)\n",
     );
     const ctx2 = await browser.newContext();
     const navigatedUrl =
@@ -138,10 +128,6 @@ async function main(): Promise<void> {
       throw new Error("could not identify pre-swap renderer target");
     }
 
-    // Real Chrome detach/reattach: the old renderer target goes away and the
-    // same tab comes back under a new raw target at the navigated url. This is
-    // the chrome-extension:// -> https:// pattern from #25323 / #25326, driven
-    // here with real page targets.
     const pageSwapped = await ctx2.newPage();
     await pageSwapped.goto(navigatedUrl);
     await pageC.close();
@@ -151,26 +137,22 @@ async function main(): Promise<void> {
 
     const afterSwap = await listPageTargets(cdp);
     printTabs("post-navigate targets (real CDP)", afterSwap);
-    const newRenderer = afterSwap.find((t) => t.url.includes("SWAPPED"));
-    if (!newRenderer) {
-      throw new Error("could not identify reattached renderer target");
+    const operationTargetId = await readPageTargetId(pageSwapped);
+    if (!operationTargetId) {
+      throw new Error("backend did not report operation-owned target id for swapped page");
     }
 
-    // Navigate path: no pre-action snapshot; continuity proven by the single
-    // candidate now sitting at the just-navigated url.
-    const resolvedB = await resolveTargetIdAfterNavigate({
-      oldTargetId: oldRenderer.targetId,
-      navigatedUrl,
-      retryDelayMs: 0,
-      listTabs: async () => listPageTargets(cdp),
+    const resolvedB = resolveOperationTargetOutcome({
+      actedOnTargetId: oldRenderer.targetId,
+      operationTargetId,
     });
 
-    const adoptedSwap = resolvedB === newRenderer.targetId;
+    const adoptedSwap = resolvedB === operationTargetId;
     console.log(
-      `\n  resolver returned target=${shortId(resolvedB)} ` +
-        `(old=${shortId(oldRenderer.targetId)}, reattached=${shortId(newRenderer.targetId)})`,
+      `\n  outcome target=${shortId(resolvedB)} ` +
+        `(old=${shortId(oldRenderer.targetId)}, backend=${shortId(operationTargetId)})`,
     );
-    console.log(`  adopted reattached target at navigated url: ${adoptedSwap}`);
+    console.log(`  adopted backend-reported reattached target: ${adoptedSwap}`);
     if (adoptedSwap) {
       console.log("  PASS: renderer-swap continuity preserved.\n");
     } else {

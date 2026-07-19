@@ -50,7 +50,7 @@ import {
   withRouteTabContext,
   SELECTOR_UNSUPPORTED_MESSAGE,
 } from "./agent.shared.js";
-import { resolveTargetIdAfterNavigate } from "./agent.snapshot-target.js";
+import { resolveOperationTargetOutcome } from "./agent.snapshot-target.js";
 import { EXISTING_SESSION_LIMITS } from "./existing-session-limits.js";
 import { readRoutePositiveInteger, readRouteTimerTimeoutMs } from "./route-numeric.js";
 import type { BrowserRouteRegistrar } from "./types.js";
@@ -466,22 +466,16 @@ export function registerBrowserAgentActRoutes(
         const hasNavigationResultPolicy = Boolean(
           navigationPolicy.ssrfPolicy || navigationPolicy.browserProxyMode,
         );
-        // Raw target ids observed just before the action executes. Passed to the
-        // post-action target resolver so a replacement is only adopted when a
-        // genuinely new target appears, never a pre-existing unrelated tab.
-        let preActionTargetIds: ReadonlySet<string> | undefined;
         const jsonOk = async (
           extra?: Record<string, unknown>,
-          options?: { resolveCurrentTarget?: boolean },
+          options?: { resolveCurrentTarget?: boolean; operationTargetId?: string | null },
         ) => {
           const shouldResolveCurrentTarget =
             options?.resolveCurrentTarget && (!isExistingSession || hasNavigationResultPolicy);
           const responseTargetId = shouldResolveCurrentTarget
-            ? await resolveTargetIdAfterNavigate({
-                oldTargetId: tab.targetId,
-                navigatedUrl: tab.url,
-                listTabs: () => profileCtx.listTabs(existingSessionCallOptions),
-                knownTargetIds: preActionTargetIds,
+            ? resolveOperationTargetOutcome({
+                actedOnTargetId: tab.targetId,
+                operationTargetId: options?.operationTargetId,
               })
             : tab.targetId;
           const url =
@@ -533,7 +527,8 @@ export function registerBrowserAgentActRoutes(
             listTabs: () => profileCtx.listTabs(existingSessionCallOptions),
             initialTabTargetIds,
           };
-          preActionTargetIds = initialTabTargetIds;
+          // Chrome MCP existing-session paths defer operation-owned target ids;
+          // jsonOk keeps the acted-on id until the MCP backend reports outcomes.
           const unsupportedMessage = getExistingSessionUnsupportedMessage(action);
           if (unsupportedMessage) {
             return jsonActError(
@@ -712,11 +707,6 @@ export function registerBrowserAgentActRoutes(
         if (!pw) {
           return;
         }
-        // Snapshot the tab set before the action so the post-action resolver can
-        // tell a genuinely new replacement target apart from a pre-existing tab.
-        preActionTargetIds = new Set(
-          (await profileCtx.listTabs()).map((currentTab) => currentTab.targetId),
-        );
         const result = await pw.executeActViaPlaywright({
           cdpUrl,
           action,
@@ -725,35 +715,38 @@ export function registerBrowserAgentActRoutes(
           ...navigationPolicy,
           signal,
         });
+        const actTargetOptions = {
+          resolveCurrentTarget: true as const,
+          operationTargetId: result.targetId,
+        };
         if (result.blockedByDialog) {
-          return await jsonOk({
-            blockedByDialog: true,
-            browserState: result.browserState,
-          });
+          return await jsonOk(
+            {
+              blockedByDialog: true,
+              browserState: result.browserState,
+            },
+            actTargetOptions,
+          );
         }
         const downloads = result.downloads;
         switch (action.kind) {
           case "batch":
             return await jsonOk(
               { results: result.results ?? [], ...(downloads ? { downloads } : {}) },
-              { resolveCurrentTarget: true },
+              actTargetOptions,
             );
           case "evaluate":
             return await jsonOk(
               { result: result.result, ...(downloads ? { downloads } : {}) },
-              { resolveCurrentTarget: true },
+              actTargetOptions,
             );
           case "click":
           case "clickCoords":
-            return await jsonOk(downloads ? { downloads } : undefined, {
-              resolveCurrentTarget: true,
-            });
+            return await jsonOk(downloads ? { downloads } : undefined, actTargetOptions);
           case "resize":
             return await jsonOk(downloads ? { downloads } : undefined);
           default:
-            return await jsonOk(downloads ? { downloads } : undefined, {
-              resolveCurrentTarget: true,
-            });
+            return await jsonOk(downloads ? { downloads } : undefined, actTargetOptions);
         }
       },
     });
