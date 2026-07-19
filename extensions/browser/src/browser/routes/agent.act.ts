@@ -466,6 +466,10 @@ export function registerBrowserAgentActRoutes(
         const hasNavigationResultPolicy = Boolean(
           navigationPolicy.ssrfPolicy || navigationPolicy.browserProxyMode,
         );
+        // Raw target ids observed just before the action executes. Passed to the
+        // post-action target resolver so a replacement is only adopted when a
+        // genuinely new target appears, never a pre-existing unrelated tab.
+        let preActionTargetIds: ReadonlySet<string> | undefined;
         const jsonOk = async (
           extra?: Record<string, unknown>,
           options?: { resolveCurrentTarget?: boolean },
@@ -477,6 +481,7 @@ export function registerBrowserAgentActRoutes(
                 oldTargetId: tab.targetId,
                 navigatedUrl: tab.url,
                 listTabs: () => profileCtx.listTabs(existingSessionCallOptions),
+                knownTargetIds: preActionTargetIds,
               })
             : tab.targetId;
           const url =
@@ -528,6 +533,7 @@ export function registerBrowserAgentActRoutes(
             listTabs: () => profileCtx.listTabs(existingSessionCallOptions),
             initialTabTargetIds,
           };
+          preActionTargetIds = initialTabTargetIds;
           const unsupportedMessage = getExistingSessionUnsupportedMessage(action);
           if (unsupportedMessage) {
             return jsonActError(
@@ -706,6 +712,11 @@ export function registerBrowserAgentActRoutes(
         if (!pw) {
           return;
         }
+        // Snapshot the tab set before the action so the post-action resolver can
+        // tell a genuinely new replacement target apart from a pre-existing tab.
+        preActionTargetIds = new Set(
+          (await profileCtx.listTabs()).map((currentTab) => currentTab.targetId),
+        );
         const result = await pw.executeActViaPlaywright({
           cdpUrl,
           action,

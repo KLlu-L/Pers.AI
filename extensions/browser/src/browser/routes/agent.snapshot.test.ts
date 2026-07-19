@@ -78,7 +78,10 @@ describe("resolveTargetIdAfterNavigate", () => {
     expect(result).toBe("old-123");
   });
 
-  it("falls back to single remaining tab when no URL match after retry", async () => {
+  it("never adopts a sole unrelated tab; keeps the acted-on identity", async () => {
+    // Regression for #103785: after an action closes/replaces the selected
+    // target, an unrelated tab left open at a different URL must not be reported
+    // as the action target just because it is the only one remaining.
     const result = await resolveTargetIdAfterNavigate({
       oldTargetId: "old-123",
       navigatedUrl: "https://single-tab.com",
@@ -86,7 +89,26 @@ describe("resolveTargetIdAfterNavigate", () => {
       listTabs: staticListTabs([{ targetId: "only-tab", url: "https://some-other.com" }]),
     });
 
-    expect(result).toBe("only-tab");
+    expect(result).toBe("old-123");
+  });
+
+  it("never adopts a sole tab that matches only a stale pre-action URL", async () => {
+    // A sole remaining tab must not be adopted even when it happens to share the
+    // acted-on tab's URL: identity is not inferable from URL equality or from
+    // being the only tab. Only a fresh target at the just-navigated URL counts.
+    let calls = 0;
+    const result = await resolveTargetIdAfterNavigate({
+      oldTargetId: "old-123",
+      navigatedUrl: "https://acted-on.com",
+      retryDelayMs: 0,
+      listTabs: async () => {
+        calls++;
+        return [{ targetId: "unrelated-only", url: "https://elsewhere.com" }];
+      },
+    });
+
+    expect(result).toBe("old-123");
+    expect(calls).toBe(2);
   });
 
   it("falls back to original targetId when listTabs throws", async () => {
