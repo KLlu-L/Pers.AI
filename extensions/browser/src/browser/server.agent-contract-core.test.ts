@@ -306,6 +306,26 @@ describe("browser control server", () => {
   );
 
   it(
+    "returns stale acted-on targetId when backend reports no operation-owned id (#103785)",
+    async () => {
+      const base = await startServerAndBase();
+      requirePwMock("executeActViaPlaywright").mockResolvedValueOnce({
+        targetId: undefined,
+      });
+
+      const response = await postJson<{ ok: boolean; targetId?: string }>(`${base}/act`, {
+        kind: "click",
+        ref: "5",
+        targetId: "abcd1234",
+      });
+
+      expect(response.ok).toBe(true);
+      expect(response.targetId).toBe("abcd1234");
+    },
+    slowTimeoutMs,
+  );
+
+  it(
     "returns blocked dialog state for action-triggered modals",
     async () => {
       const base = await startServerAndBase();

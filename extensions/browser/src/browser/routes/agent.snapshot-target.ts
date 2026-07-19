@@ -9,7 +9,8 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
  *   lists, URL cardinality, sole remaining tabs, or newly appeared targets.
  * - When the backend reports an operation-owned target id, that is returned.
  * - When the backend reports nothing (page closed or detached), the acted-on
- *   identity is returned so callers require a fresh selection.
+ *   identity is returned so callers require a fresh selection. This fail-safe
+ *   deliberately rejects heuristic recovery to an unrelated sole survivor tab.
  *
  * Extension-relay profiles use Playwright `readPageTargetId` on the acted-on page
  * (same backend path as managed Playwright). A stable relay public CDP identity

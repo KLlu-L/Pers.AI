@@ -83,4 +83,19 @@ describe("readChromeMcpOperationTargetId", () => {
     });
     expect(outcome).toBe("tab-a");
   });
+
+  it("does not adopt a sole unrelated survivor when the acted-on target is gone", async () => {
+    const soleSurvivorTabs = [{ targetId: "unrelated-b" }];
+    const operationTargetId = await readChromeMcpOperationTargetId({
+      actedOnTargetId: "acted-on-a",
+      listTabs: async () => soleSurvivorTabs,
+    });
+    expect(operationTargetId).toBeNull();
+    expect(
+      resolveOperationTargetOutcome({
+        actedOnTargetId: "acted-on-a",
+        operationTargetId,
+      }),
+    ).toBe("acted-on-a");
+  });
 });
