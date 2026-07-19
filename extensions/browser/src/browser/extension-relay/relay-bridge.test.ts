@@ -1,6 +1,6 @@
 // Extension relay bridge: CDP target synthesis and extension command routing.
 import { describe, expect, it } from "vitest";
-import { ExtensionRelayBridge, relayPublicTargetId } from "./relay-bridge.js";
+import { ExtensionRelayBridge } from "./relay-bridge.js";
 import type { ExtensionToRelayMessage, RelayToExtensionMessage } from "./relay-protocol.js";
 
 /** In-memory socket capturing every frame the bridge sends. */
@@ -84,6 +84,11 @@ const flush = () =>
     setTimeout(resolve, 0);
   });
 
+function publicTargetIdFromAttach(client: FakeSocket): string {
+  const attached = client.frames().find((frame) => frame.method === "Target.attachedToTarget");
+  return (attached?.params as { targetInfo?: { targetId?: string } })?.targetInfo?.targetId ?? "";
+}
+
 describe("ExtensionRelayBridge", () => {
   it("reports the paired browser identity through Browser.getVersion", async () => {
     const bridge = new ExtensionRelayBridge();
@@ -121,7 +126,7 @@ describe("ExtensionRelayBridge", () => {
       targetInfo?: { targetId?: string; browserContextId?: string };
       sessionId?: string;
     };
-    expect(params.targetInfo?.targetId).toBe(relayPublicTargetId(1));
+    expect(params.targetInfo?.targetId).toMatch(/^openclaw-relay-\d+$/);
     expect(params.targetInfo?.browserContextId).toBe("openclaw-extension-context");
     expect(typeof params.sessionId).toBe("string");
   });
@@ -178,12 +183,15 @@ describe("ExtensionRelayBridge", () => {
     )?.sessionId;
     expect(browserSessionId).toBeTruthy();
 
+    const pagePublicId = publicTargetIdFromAttach(client);
+    expect(pagePublicId).toMatch(/^openclaw-relay-\d+$/);
+
     cdp.onMessage(
       JSON.stringify({
         id: 3,
         sessionId: browserSessionId,
         method: "Target.attachToTarget",
-        params: { targetId: relayPublicTargetId(1), flatten: true },
+        params: { targetId: pagePublicId, flatten: true },
       }),
     );
     await flush();
@@ -265,7 +273,9 @@ describe("ExtensionRelayBridge", () => {
     await flush();
 
     const response = client.frames().find((frame) => frame.id === 2);
-    expect(response?.result).toMatchObject({ targetId: relayPublicTargetId(999) });
+    expect(response?.result).toMatchObject({
+      targetId: expect.stringMatching(/^openclaw-relay-\d+$/),
+    });
   });
 
   it("emits Target.detachedFromTarget when a shared tab leaves the group", async () => {
@@ -400,22 +410,19 @@ describe("ExtensionRelayBridge", () => {
     );
     await flush();
 
-    const publicId = relayPublicTargetId(1);
-    const attached = client.frames().find((frame) => frame.method === "Target.attachedToTarget");
-    expect((attached?.params as { targetInfo?: { targetId?: string } })?.targetInfo?.targetId).toBe(
-      publicId,
-    );
+    const publicId = publicTargetIdFromAttach(client);
+    expect(publicId).toMatch(/^openclaw-relay-\d+$/);
 
-    handlers.onMessage(
-      JSON.stringify({ type: "detached", tabId: 1, reason: "renderer-replaced" }),
-    );
+    handlers.onMessage(JSON.stringify({ type: "detached", tabId: 1, reason: "renderer-replaced" }));
     await flush();
     expect(
-      client.frames().some(
-        (frame) =>
-          frame.method === "Target.detachedFromTarget" &&
-          (frame.params as { targetId?: string })?.targetId === publicId,
-      ),
+      client
+        .frames()
+        .some(
+          (frame) =>
+            frame.method === "Target.detachedFromTarget" &&
+            (frame.params as { targetId?: string })?.targetId === publicId,
+        ),
     ).toBe(true);
 
     cdp.onMessage(
@@ -427,9 +434,102 @@ describe("ExtensionRelayBridge", () => {
     );
     await flush();
     const targetInfo = client.frames().find((frame) => frame.id === 3);
-    expect((targetInfo?.result as { targetInfo?: { targetId?: string } })?.targetInfo?.targetId).toBe(
-      publicId,
+    expect(
+      (targetInfo?.result as { targetInfo?: { targetId?: string } })?.targetInfo?.targetId,
+    ).toBe(publicId);
+  });
+
+  it("retires opaque public handles when a shared tab leaves the group", async () => {
+    const bridge = new ExtensionRelayBridge();
+    const { handlers } = wireExtension(bridge);
+    sendHello(handlers);
+
+    const client = new FakeSocket();
+    const cdp = bridge.attachCdpClientSocket(client);
+    cdp.onMessage(
+      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
     );
+    await flush();
+    const retiredId = publicTargetIdFromAttach(client);
+
+    handlers.onMessage(JSON.stringify({ type: "tabs", tabs: [] }));
+    await flush();
+
+    cdp.onMessage(
+      JSON.stringify({ id: 2, method: "Target.attachToTarget", params: { targetId: retiredId } }),
+    );
+    await flush();
+    const response = client.frames().find((frame) => frame.id === 2);
+    expect(response?.error).toMatchObject({ code: -32602 });
+  });
+
+  it("mints a fresh opaque handle when Chrome reuses a tab id", async () => {
+    const bridge = new ExtensionRelayBridge();
+    const { handlers } = wireExtension(bridge);
+    sendHello(handlers);
+
+    const client = new FakeSocket();
+    const cdp = bridge.attachCdpClientSocket(client);
+    cdp.onMessage(
+      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
+    );
+    await flush();
+    const firstId = publicTargetIdFromAttach(client);
+
+    handlers.onMessage(JSON.stringify({ type: "tabs", tabs: [] }));
+    await flush();
+    handlers.onMessage(
+      JSON.stringify({
+        type: "tabs",
+        tabs: [{ tabId: 1, url: "https://reused.example", title: "Reused", active: true }],
+      }),
+    );
+    await flush();
+    cdp.onMessage(
+      JSON.stringify({ id: 2, method: "Target.setAutoAttach", params: { autoAttach: true } }),
+    );
+    await flush();
+    const secondAttach = client
+      .frames()
+      .filter((frame) => frame.method === "Target.attachedToTarget");
+    const secondId = (secondAttach.at(-1)?.params as { targetInfo?: { targetId?: string } })
+      ?.targetInfo?.targetId;
+    expect(secondId).toMatch(/^openclaw-relay-\d+$/);
+    expect(secondId).not.toBe(firstId);
+
+    cdp.onMessage(
+      JSON.stringify({ id: 3, method: "Target.attachToTarget", params: { targetId: firstId } }),
+    );
+    await flush();
+    expect(client.frames().find((frame) => frame.id === 3)?.error).toMatchObject({ code: -32602 });
+  });
+
+  it("invalidates opaque handles after relay restart", async () => {
+    const bridge = new ExtensionRelayBridge();
+    const { handlers } = wireExtension(bridge);
+    sendHello(handlers);
+
+    const client = new FakeSocket();
+    const cdp = bridge.attachCdpClientSocket(client);
+    cdp.onMessage(
+      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
+    );
+    await flush();
+    const staleId = publicTargetIdFromAttach(client);
+    bridge.dispose();
+
+    const restarted = new ExtensionRelayBridge();
+    const { handlers: restartedHandlers } = wireExtension(restarted);
+    sendHello(restartedHandlers);
+    const restartedClient = new FakeSocket();
+    const restartedCdp = restarted.attachCdpClientSocket(restartedClient);
+    restartedCdp.onMessage(
+      JSON.stringify({ id: 1, method: "Target.attachToTarget", params: { targetId: staleId } }),
+    );
+    await flush();
+    expect(restartedClient.frames().find((frame) => frame.id === 1)?.error).toMatchObject({
+      code: -32602,
+    });
   });
 
   it("requires a hello frame before other extension messages", () => {

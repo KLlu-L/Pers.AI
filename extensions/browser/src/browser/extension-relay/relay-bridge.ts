@@ -28,11 +28,6 @@ const BROWSER_TARGET_ID = "openclaw-extension-relay";
 /** Playwright requires every attached page target to identify its browser context. */
 const BROWSER_CONTEXT_ID = "openclaw-extension-context";
 
-/** Relay-owned public page target id; stable across chrome.debugger raw-target churn. */
-export function relayPublicTargetId(tabId: number): string {
-  return `openclaw-relay-tab-${tabId}`;
-}
-
 /** Minimal socket seam so tests can drive the bridge without real WebSockets. */
 type BridgeSocket = {
   send: (data: string) => void;
@@ -54,8 +49,10 @@ type PendingExtensionCommand = {
 
 type TabState = {
   info: RelayTabInfo;
-  /** Set while chrome.debugger is attached: raw CDP id + stable public handle + session. */
-  attached?: { rawTargetId: string; publicTargetId: string; sessionId: string };
+  /** Opaque relay-owned public handle; stable across renderer detach until retired. */
+  publicTargetId?: string;
+  /** Set while chrome.debugger is attached: raw CDP id + root session. */
+  attached?: { rawTargetId: string; sessionId: string };
   attaching?: Promise<{ rawTargetId: string; publicTargetId: string; sessionId: string }>;
 };
 
@@ -106,6 +103,8 @@ export class ExtensionRelayBridge {
   private readonly pendingExtension = new Map<number, PendingExtensionCommand>();
   private nextSeq = 1;
   private nextSessionOrdinal = 1;
+  private nextPublicHandleOrdinal = 1;
+  private readonly retiredPublicTargetIds = new Set<string>();
   private pingTimer: NodeJS.Timeout | null = null;
   private readonly onStateChange?: () => void;
 
@@ -131,6 +130,21 @@ export class ExtensionRelayBridge {
   /** Number of connected CDP clients (diagnostics). */
   get cdpClientCount(): number {
     return this.clients.size;
+  }
+
+  private mintPublicTargetId(): string {
+    return `openclaw-relay-${this.nextPublicHandleOrdinal++}`;
+  }
+
+  private retirePublicTargetId(publicTargetId: string): void {
+    this.retiredPublicTargetIds.add(publicTargetId);
+  }
+
+  private ensureTabPublicTargetId(tab: TabState): string {
+    if (!tab.publicTargetId) {
+      tab.publicTargetId = this.mintPublicTargetId();
+    }
+    return tab.publicTargetId;
   }
 
   // ---------------------------------------------------------------------
@@ -217,11 +231,8 @@ export class ExtensionRelayBridge {
       case "detached": {
         const tab = this.tabs.get(msg.tabId);
         if (tab?.attached) {
-          this.emitDetachedFromTarget(
-            msg.tabId,
-            tab.attached.sessionId,
-            tab.attached.publicTargetId,
-          );
+          const publicTargetId = tab.publicTargetId ?? this.ensureTabPublicTargetId(tab);
+          this.emitDetachedFromTarget(msg.tabId, tab.attached.sessionId, publicTargetId);
           tab.attached = undefined;
         }
         break;
@@ -244,7 +255,8 @@ export class ExtensionRelayBridge {
     // reconnecting extension can re-expose the same tabs.
     for (const [tabId, tab] of this.tabs) {
       if (tab.attached) {
-        this.emitDetachedFromTarget(tabId, tab.attached.sessionId, tab.attached.publicTargetId);
+        const publicTargetId = tab.publicTargetId ?? this.ensureTabPublicTargetId(tab);
+        this.emitDetachedFromTarget(tabId, tab.attached.sessionId, publicTargetId);
         tab.attached = undefined;
       }
     }
@@ -300,7 +312,11 @@ export class ExtensionRelayBridge {
     for (const [tabId, tab] of this.tabs) {
       if (!nextIds.has(tabId)) {
         if (tab.attached) {
-          this.emitDetachedFromTarget(tabId, tab.attached.sessionId, tab.attached.publicTargetId);
+          const publicTargetId = tab.publicTargetId ?? this.ensureTabPublicTargetId(tab);
+          this.emitDetachedFromTarget(tabId, tab.attached.sessionId, publicTargetId);
+        }
+        if (tab.publicTargetId) {
+          this.retirePublicTargetId(tab.publicTargetId);
         }
         this.tabs.delete(tabId);
       }
@@ -336,7 +352,11 @@ export class ExtensionRelayBridge {
       throw new Error(`tab ${tabId} is not shared with OpenClaw`);
     }
     if (tab.attached) {
-      return tab.attached;
+      return {
+        rawTargetId: tab.attached.rawTargetId,
+        publicTargetId: this.ensureTabPublicTargetId(tab),
+        sessionId: tab.attached.sessionId,
+      };
     }
     if (tab.attaching) {
       return await tab.attaching;
@@ -346,9 +366,8 @@ export class ExtensionRelayBridge {
         targetId?: unknown;
       } | null;
       const rawTargetId = typeof result?.targetId === "string" ? result.targetId : `tab-${tabId}`;
-      const publicTargetId = relayPublicTargetId(tabId);
       const sessionId = `openclaw-tab-${tabId}-${this.nextSessionOrdinal++}`;
-      const attached = { rawTargetId, publicTargetId, sessionId };
+      const attached = { rawTargetId, sessionId };
       // Identity check, not just presence: the tab could have left the group and
       // rejoined under the same tabId while this attach was in flight, replacing
       // the TabState. Writing onto the new TabState would bind stale attach data.
@@ -358,8 +377,9 @@ export class ExtensionRelayBridge {
         void this.callExtension({ type: "detach", tabId }).catch(() => {});
         throw new Error(`tab ${tabId} closed during attach`);
       }
+      const publicTargetId = this.ensureTabPublicTargetId(current);
       current.attached = attached;
-      return attached;
+      return { rawTargetId, publicTargetId, sessionId };
     })();
     tab.attaching = attaching;
     try {
@@ -565,7 +585,8 @@ export class ExtensionRelayBridge {
     }
     for (const [tabId, tab] of this.tabs) {
       if (tab.attached) {
-        const { sessionId, publicTargetId } = tab.attached;
+        const { sessionId } = tab.attached;
+        const publicTargetId = tab.publicTargetId ?? this.ensureTabPublicTargetId(tab);
         tab.attached = undefined;
         this.emitDetachedFromTarget(tabId, sessionId, publicTargetId);
         void this.callExtension({ type: "detach", tabId }).catch(() => {});
@@ -610,8 +631,11 @@ export class ExtensionRelayBridge {
   }
 
   private tabByTargetId(targetId: string): { tabId: number; tab: TabState } | null {
+    if (this.retiredPublicTargetIds.has(targetId)) {
+      return null;
+    }
     for (const [tabId, tab] of this.tabs) {
-      if (relayPublicTargetId(tabId) === targetId) {
+      if (tab.publicTargetId === targetId) {
         return { tabId, tab };
       }
       const attached = tab.attached;
@@ -712,20 +736,18 @@ export class ExtensionRelayBridge {
           this.respondError(client, request, `No target with given id found: ${targetId}`, -32602);
           return;
         }
-        const publicTargetId = relayPublicTargetId(found.tabId);
+        const publicTargetId = found.tab.publicTargetId ?? this.ensureTabPublicTargetId(found.tab);
         this.respond(client, request, {
-          targetInfo: this.targetInfoForTab(
-            found.tab,
-            publicTargetId,
-            Boolean(found.tab.attached),
-          ),
+          targetInfo: this.targetInfoForTab(found.tab, publicTargetId, Boolean(found.tab.attached)),
         });
         return;
       }
       case "Target.getTargets": {
         const targetInfos = [...this.tabs.values()]
           .filter((tab) => tab.attached)
-          .map((tab) => this.targetInfoForTab(tab, tab.attached?.publicTargetId ?? ""));
+          .map((tab) =>
+            this.targetInfoForTab(tab, tab.publicTargetId ?? "", Boolean(tab.attached)),
+          );
         this.respond(client, request, { targetInfos });
         return;
       }
@@ -823,7 +845,8 @@ export class ExtensionRelayBridge {
         if (route && !route.child) {
           const tab = this.tabs.get(route.tabId);
           if (tab?.attached) {
-            const { sessionId: rootSession, publicTargetId } = tab.attached;
+            const { sessionId: rootSession } = tab.attached;
+            const publicTargetId = tab.publicTargetId ?? this.ensureTabPublicTargetId(tab);
             tab.attached = undefined;
             this.emitDetachedFromTarget(route.tabId, rootSession, publicTargetId);
             await this.callExtension({ type: "detach", tabId: route.tabId }).catch(() => {});
@@ -923,6 +946,7 @@ export class ExtensionRelayBridge {
     this.auxiliaryTabSessions.clear();
     this.tabs.clear();
     this.childSessions.clear();
+    this.retiredPublicTargetIds.clear();
   }
 }
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

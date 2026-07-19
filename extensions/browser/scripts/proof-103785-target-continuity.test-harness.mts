@@ -15,12 +15,15 @@
  * Run: pnpm exec tsx extensions/browser/scripts/proof-103785-target-continuity.test-harness.mts
  */
 import { createServer, type Server } from "node:http";
-import { chromium, type Browser, type BrowserServer, type CDPSession, type Page } from "playwright-core";
-import { getHeadersWithAuth } from "../src/browser/cdp.helpers.js";
 import {
-  ExtensionRelayBridge,
-  relayPublicTargetId,
-} from "../src/browser/extension-relay/relay-bridge.js";
+  chromium,
+  type Browser,
+  type BrowserServer,
+  type CDPSession,
+  type Page,
+} from "playwright-core";
+import { getHeadersWithAuth } from "../src/browser/cdp.helpers.js";
+import { ExtensionRelayBridge } from "../src/browser/extension-relay/relay-bridge.js";
 import type {
   ExtensionToRelayMessage,
   RelayCommandBody,
@@ -126,9 +129,9 @@ type PairedRelayTab = { url: string; title: string; rawGeneration: number };
 
 /** In-memory extension socket for paired-relay proof (mirrors relay-bridge.test.ts). */
 class PairedRelayFakeSocket {
-  readonly sent: unknown[] = [];
+  readonly sent: Array<Record<string, unknown>> = [];
   send(data: string): void {
-    this.sent.push(JSON.parse(data));
+    this.sent.push(JSON.parse(data) as Record<string, unknown>);
   }
   close(): void {}
 }
@@ -231,7 +234,8 @@ function pairedRelayReplyFor(
     }
     case "cdp": {
       if (command.method === "Page.navigate") {
-        const url = typeof command.params?.url === "string" ? command.params.url : "";
+        const params = command.params as { url?: unknown } | undefined;
+        const url = typeof params?.url === "string" ? params.url : "";
         const tab = tabs.get(command.tabId);
         if (tab && url) {
           tab.url = url;
@@ -299,7 +303,6 @@ async function runScenarioEPairedRelayProof(baseUrl: string): Promise<boolean> {
   let relayBrowser: Browser | undefined;
   let subFailures = 0;
   try {
-    const publicTargetId = relayPublicTargetId(42);
     const headers = getHeadersWithAuth(cdpUrl);
 
     // E2 first: connectOverCDP paired relay /navigate route contract + follow-up act.
@@ -309,8 +312,8 @@ async function runScenarioEPairedRelayProof(baseUrl: string): Promise<boolean> {
       url: `${baseUrl}/relay-pair-pre`,
     })) as { targetId?: string };
     const createdPublicId = created.targetId ?? "";
-    if (createdPublicId !== publicTargetId) {
-      throw new Error(`createTarget public handle mismatch: ${createdPublicId}`);
+    if (!createdPublicId.startsWith("openclaw-relay-")) {
+      throw new Error(`createTarget did not return an opaque relay handle: ${createdPublicId}`);
     }
     await relayCdp.send("Target.setAutoAttach", {
       autoAttach: true,
@@ -337,11 +340,10 @@ async function runScenarioEPairedRelayProof(baseUrl: string): Promise<boolean> {
       operationTargetId,
     });
 
-    const routeContinuity = routeTargetId === createdPublicId && operationTargetId === createdPublicId;
+    const routeContinuity =
+      routeTargetId === createdPublicId && operationTargetId === createdPublicId;
 
-    console.log(
-      `\n  E2 connectOverCDP createTarget public handle=${shortId(createdPublicId)}`,
-    );
+    console.log(`\n  E2 connectOverCDP createTarget public handle=${shortId(createdPublicId)}`);
     console.log(
       `  E2 readPageTargetId=${shortId(readTargetId ?? "[fallback-to-createTarget]")} ` +
         `/navigate backend=${shortId(operationTargetId)} route=${shortId(routeTargetId)} ` +
@@ -380,19 +382,29 @@ async function runScenarioEPairedRelayProof(baseUrl: string): Promise<boolean> {
       setTimeout(resolve, 0);
     });
     bridgeCdp.onMessage(
-      JSON.stringify({ id: 2, method: "Target.attachToTarget", params: { targetId: publicTargetId } }),
+      JSON.stringify({
+        id: 2,
+        method: "Target.attachToTarget",
+        params: { targetId: createdPublicId },
+      }),
     );
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
     });
     bridgeCdp.onMessage(
-      JSON.stringify({ id: 3, method: "Target.getTargetInfo", params: { targetId: publicTargetId } }),
+      JSON.stringify({
+        id: 3,
+        method: "Target.getTargetInfo",
+        params: { targetId: createdPublicId },
+      }),
     );
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
     });
     const attachedSession = (
-      bridgeClient.sent.find((frame) => frame.id === 2)?.result as { sessionId?: string }
+      bridgeClient.sent.find((frame) => frame.id === 2)?.result as
+        | { sessionId?: string }
+        | undefined
     )?.sessionId;
     if (!attachedSession) {
       throw new Error("relay attachToTarget did not return a session id");
@@ -408,17 +420,16 @@ async function runScenarioEPairedRelayProof(baseUrl: string): Promise<boolean> {
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
     });
-    const bridgeTargetInfo = bridgeClient.sent.find(
-      (frame) => (frame as { id?: number }).id === 3,
-    ) as { result?: { targetInfo?: { targetId?: string } } } | undefined;
-    const bridgeAct = bridgeClient.sent.find((frame) => (frame as { id?: number }).id === 4) as
+    const bridgeTargetInfo = bridgeClient.sent.find((frame) => frame.id === 3) as
+      | { result?: { targetInfo?: { targetId?: string } } }
+      | undefined;
+    const bridgeAct = bridgeClient.sent.find((frame) => frame.id === 4) as
       | { result?: { result?: { value?: number } } }
       | undefined;
-    const bridgeStable =
-      bridgeTargetInfo?.result?.targetInfo?.targetId === publicTargetId;
+    const bridgeStable = bridgeTargetInfo?.result?.targetInfo?.targetId === createdPublicId;
     const followUpActSucceeded = bridgeAct?.result?.result?.value === 42;
     console.log(
-      `  E1 bridge CDP detach/reattach public handle=${shortId(publicTargetId)} stable=${bridgeStable}`,
+      `  E1 bridge CDP detach/reattach public handle=${shortId(createdPublicId)} stable=${bridgeStable}`,
     );
     console.log(`  E1 subsequent Runtime.evaluate on reattached session: ${followUpActSucceeded}`);
 
