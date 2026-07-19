@@ -218,7 +218,8 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +1: meeting-runtime barrel: browser meeting-bot core behind MeetingPlatformAdapter.
       // +1: question-gateway-runtime resolves ask_user choices for channel plugins.
       // +1: ingress-effect-once gives drained channels a narrow durable side-effect guard.
-      332,
+      // +1: session-discussion binds one external discussion provider to sessions.
+      333,
       env,
     ),
     // ScopeTree adds six channel-policy exports, mirrored by compat, including three functions.
@@ -284,7 +285,16 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +1: SwarmConfig exposes the tools.swarm contract through config-types.
       // +3: harness sessionFork capability params, result, and failure-code contracts.
       // +2: upstream-link registry write/delete for harness-owned session forks.
-      8183,
+      // Harvest: mention-pattern schemas and helper exports -3.
+      // +1: config-backed main-session resolver for Gateway-hosted plugin services.
+      // +9: outbound echo identity type and record/query helpers across
+      // channel-outbound and its two compatibility barrels.
+      // Net +1: public session catalog locator types after the protocol cleanup harvest.
+      // +2: lifecycle-owned prepared model catalog sync and async readers.
+      // Harvest: retired tuning-knob config types -10.
+      // Harvest: removed process-global API-provider publication functions -2.
+      // +4: session discussion state, info, provider, and registration contracts.
+      8184,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -330,7 +340,12 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +1: bounded visible transcript cursor reader.
       // +3: shared ingress monitor factory across channel-outbound and compat mirrors.
       // +2: upstream-link registry write/delete for harness-owned session forks.
-      4548,
+      // +1: config-backed main-session resolver for Gateway-hosted plugin services.
+      // +6: outbound echo record/query helpers across channel-outbound and mirrors.
+      // +2: lifecycle-owned prepared model catalog sync and async readers.
+      // Harvest: removed process-global API-provider publication functions -2.
+      // +1: session discussion provider registration.
+      4556,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
@@ -353,7 +368,9 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +6: ingress monitor lifecycle/result contracts through deprecated channel barrels.
       // +1: AgentThinkingLevel mirrored by deprecated config-types.
       // +1: SwarmConfig mirrored by deprecated config-types.
-      3014,
+      // +2: outbound echo helpers inherited by deprecated channel barrels.
+      // +1: lifecycle-owned prepared model catalog contract mirrored by agent-runtime compat.
+      3017,
       env,
     ),
     publicWildcardReexports: readPluginSdkSurfaceBudgetEnv(

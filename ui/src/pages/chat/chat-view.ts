@@ -9,8 +9,10 @@ import type {
 } from "../../../../src/gateway/control-ui-contract.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
 import type { QuestionPrompt } from "../../app/question-prompt.ts";
 import type { ChatSendShortcut } from "../../app/settings.ts";
+import { renderExecApprovalCard } from "../../components/exec-approval-card.ts";
 import { icons } from "../../components/icons.ts";
 import { t } from "../../i18n/index.ts";
 import type {
@@ -120,6 +122,11 @@ export type ChatProps = {
   disabledActionLabel?: string | null;
   onDisabledAction?: (() => void) | null;
   error: string | null;
+  inlineApproval?: ExecApprovalRequest | null;
+  approvalBusy?: boolean;
+  approvalErrors?: ReadonlyMap<string, string>;
+  approvalNowMs?: number;
+  onApprovalDecision?: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
   sessions: SessionsListResult | null;
   /** Host context resolving global-alias session keys (scope=global fleets). */
   sessionHost?: UiSessionDefaultsHost | null;
@@ -202,6 +209,7 @@ export type ChatProps = {
   onSplitRatioChange?: (ratio: number) => void;
   onChatScroll?: (event: Event) => void;
   basePath?: string;
+  gatewayUrl?: string;
   composerControls?: TemplateResult | typeof nothing;
   replyTarget?: {
     messageId: string;
@@ -328,6 +336,7 @@ export function renderChat(props: ChatProps) {
       questionPrompts: props.gatewayQuestionPrompts,
       sessions: props.sessions,
       sessionHost: props.sessionHost,
+      gatewayUrl: props.gatewayUrl,
       assistantName: props.assistantName,
       assistantAvatar: props.assistantAvatar,
       assistantAvatarUrl: props.assistantAvatarUrl,
@@ -584,6 +593,18 @@ export function renderChat(props: ChatProps) {
               style="flex: ${sidebarOpen ? `0 1 ${splitRatio * 100}%` : "1 1 100%"}"
             >
               ${thread}
+              ${props.inlineApproval && props.onApprovalDecision
+                ? html`<div class="chat-inline-approval">
+                    ${renderExecApprovalCard({
+                      approval: props.inlineApproval,
+                      busy: props.approvalBusy === true,
+                      error: props.approvalErrors?.get(props.inlineApproval.id) ?? null,
+                      nowMs: props.approvalNowMs ?? Date.now(),
+                      variant: "inline",
+                      onDecision: props.onApprovalDecision,
+                    })}
+                  </div>`
+                : nothing}
               ${renderChatTaskSuggestions({
                 suggestions: props.taskSuggestions ?? [],
                 busyIds: props.taskSuggestionBusyIds ?? new Set(),
