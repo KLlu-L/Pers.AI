@@ -38,7 +38,10 @@ import {
   resolveSessionMcpConfigSummary,
 } from "./agent-bundle-mcp-runtime-config.js";
 import {
+  createSharedSessionMcpRequest,
   resolveSessionMcpRuntimeIdleTtlMs,
+  type SharedSessionMcpRequest,
+  waitForSharedSessionMcpRequest,
   waitForSessionMcpRequest,
 } from "./agent-bundle-mcp-runtime-shared.js";
 import type {
@@ -165,12 +168,12 @@ function redactErrorUrls(error: unknown): string {
   return redactSensitiveUrlLikeString(String(error));
 }
 
-async function listAllTools(client: Client, timeoutMs: number) {
+async function listAllTools(client: Client, timeoutMs: number, signal: AbortSignal) {
   const tools: ListedTool[] = [];
   let cursor: string | undefined;
   do {
     const params = cursor ? { cursor } : undefined;
-    const page = await client.listTools(params, { timeout: timeoutMs });
+    const page = await client.listTools(params, { timeout: timeoutMs, signal });
     tools.push(...page.tools);
     cursor = page.nextCursor;
   } while (cursor);
@@ -188,11 +191,13 @@ function isMcpMethodNotFoundError(error: unknown): boolean {
 async function listAllToolsBestEffort(params: {
   client: Client;
   timeoutMs: number;
+  signal: AbortSignal;
   suppressUnsupported: boolean;
 }): Promise<ListedTool[]> {
   try {
-    return await listAllTools(params.client, params.timeoutMs);
+    return await listAllTools(params.client, params.timeoutMs, params.signal);
   } catch (error) {
+    params.signal.throwIfAborted();
     if (params.suppressUnsupported && isMcpMethodNotFoundError(error)) {
       return [];
     }
@@ -418,7 +423,7 @@ export function createSessionMcpRuntime(params: {
   let activeLeases = 0;
   let disposed = false;
   let catalog: McpToolCatalog | null = null;
-  let catalogInFlight: Promise<McpToolCatalog> | undefined;
+  let catalogInFlight: SharedSessionMcpRequest<McpToolCatalog> | undefined;
   let catalogInvalidationGeneration = 0;
   const sessions = new Map<string, BundleMcpSession>();
   const serverBackoff = new Map<string, McpServerBackoffState>();
@@ -476,6 +481,7 @@ export function createSessionMcpRuntime(params: {
   const ensureSessionConnected = async (
     session: BundleMcpSession,
     connectionTimeoutMs: number,
+    signal: AbortSignal,
   ): Promise<void> => {
     if (session.retiring) {
       throw new Error(`bundle-mcp server "${session.serverName}" is retiring`);
@@ -495,7 +501,7 @@ export function createSessionMcpRuntime(params: {
       .finally(() => {
         session.connectPromise = undefined;
       });
-    await session.connectPromise;
+    await waitForSessionMcpRequest(session.connectPromise, signal);
   };
   const retireSessionIfCurrent = async (
     serverName: string,
@@ -518,10 +524,13 @@ export function createSessionMcpRuntime(params: {
       options?.signal?.throwIfAborted();
       return catalog;
     }
-    if (catalogInFlight) {
-      return await waitForSessionMcpRequest(catalogInFlight, options?.signal);
+    if (catalogInFlight && !catalogInFlight.controller.signal.aborted) {
+      return await waitForSharedSessionMcpRequest(catalogInFlight, options?.signal);
     }
+    catalogInFlight = undefined;
     const catalogGeneration = catalogInvalidationGeneration;
+    const catalogController = new AbortController();
+    const catalogSignal = catalogController.signal;
     const inFlight = (async () => {
       if (Object.keys(loaded.mcpServers).length === 0) {
         return {
@@ -553,6 +562,7 @@ export function createSessionMcpRuntime(params: {
         }> = [];
         for (const [serverName, rawServer] of Object.entries(loaded.mcpServers)) {
           failIfDisposed();
+          catalogSignal.throwIfAborted();
           const override = params.connectionOverrides?.get(serverName);
           // Overrides supply per-requester transport only; never write them back to config.
           const transportSource = override
@@ -599,6 +609,7 @@ export function createSessionMcpRuntime(params: {
           ({ serverName, rawServer, resolved, safeServerName, launchDescription }) =>
             async (): Promise<ServerResult> => {
               failIfDisposed();
+              catalogSignal.throwIfAborted();
 
               let session = sessions.get(serverName);
               while (
@@ -677,19 +688,23 @@ export function createSessionMcpRuntime(params: {
               session.catalogUseCount += 1;
               try {
                 failIfDisposed();
-                await ensureSessionConnected(session, resolved.connectionTimeoutMs);
+                catalogSignal.throwIfAborted();
+                await ensureSessionConnected(session, resolved.connectionTimeoutMs, catalogSignal);
                 failIfDisposed();
+                catalogSignal.throwIfAborted();
                 const capabilities = summarizeServerCapabilities(
                   session.client.getServerCapabilities(),
                 );
                 const listedTools = await listAllToolsBestEffort({
                   client: session.client,
                   timeoutMs: getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
+                  signal: catalogSignal,
                   suppressUnsupported: Boolean(
                     !capabilities.tools && (capabilities.resources || capabilities.prompts),
                   ),
                 });
                 failIfDisposed();
+                catalogSignal.throwIfAborted();
                 const selection = getMcpToolSelection(rawServer);
                 const exposedTools = listedTools.filter((tool) =>
                   shouldExposeMcpTool(selection, tool.name.trim()),
@@ -758,6 +773,14 @@ export function createSessionMcpRuntime(params: {
                   diagnostics: [] as McpToolCatalogDiagnostic[],
                 };
               } catch (error) {
+                const sharedWithNewerGeneration =
+                  session.sharedAcrossCatalogGenerations || session.catalogUseCount > 1;
+                if (catalogSignal.aborted) {
+                  if (!session.connected && !sharedWithNewerGeneration) {
+                    await retireSessionIfCurrent(serverName, session);
+                  }
+                  throw catalogSignal.reason ?? error;
+                }
                 const message = redactErrorUrls(error);
                 if (!disposed) {
                   const action = reusedSession ? "refresh" : "start";
@@ -773,8 +796,6 @@ export function createSessionMcpRuntime(params: {
                     message,
                   },
                 ];
-                const sharedWithNewerGeneration =
-                  session.sharedAcrossCatalogGenerations || session.catalogUseCount > 1;
                 if (!session.connected) {
                   // A close is terminal for every catalog generation sharing this
                   // session. The identity guard preserves any newer replacement.
@@ -821,6 +842,7 @@ export function createSessionMcpRuntime(params: {
         }
 
         failIfDisposed();
+        catalogSignal.throwIfAborted();
         return {
           version: 1,
           generatedAt: Date.now(),
@@ -829,6 +851,9 @@ export function createSessionMcpRuntime(params: {
           ...(diagnostics.length > 0 ? { diagnostics } : {}),
         };
       } catch (error) {
+        if (catalogSignal.aborted) {
+          throw catalogSignal.reason ?? error;
+        }
         await Promise.allSettled(
           Array.from(sessions.values(), (session) => disposeSession(session)),
         );
@@ -836,23 +861,25 @@ export function createSessionMcpRuntime(params: {
         throw error;
       }
     })();
-    let trackedInFlight: Promise<McpToolCatalog>;
-    trackedInFlight = (async () => {
-      try {
-        const nextCatalog = await inFlight;
-        failIfDisposed();
-        if (catalogInvalidationGeneration === catalogGeneration) {
-          catalog = nextCatalog;
-        }
-        return nextCatalog;
-      } finally {
-        if (catalogInFlight === trackedInFlight) {
+    const trackedPromise = (async () => {
+      const nextCatalog = await inFlight;
+      failIfDisposed();
+      if (catalogInvalidationGeneration === catalogGeneration) {
+        catalog = nextCatalog;
+      }
+      return nextCatalog;
+    })();
+    const trackedInFlight = createSharedSessionMcpRequest({
+      controller: catalogController,
+      promise: trackedPromise,
+      onSettled(request) {
+        if (catalogInFlight === request) {
           catalogInFlight = undefined;
         }
-      }
-    })();
+      },
+    });
     catalogInFlight = trackedInFlight;
-    return await waitForSessionMcpRequest(trackedInFlight, options?.signal);
+    return await waitForSharedSessionMcpRequest(trackedInFlight, options?.signal);
   };
 
   return {
@@ -986,6 +1013,7 @@ export function createSessionMcpRuntime(params: {
       }
       disposed = true;
       catalog = null;
+      catalogInFlight?.controller.abort(createDisposedError(params.sessionId));
       catalogInFlight = undefined;
       const sessionsToClose = Array.from(sessions.values());
       sessions.clear();
