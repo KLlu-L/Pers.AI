@@ -15,8 +15,8 @@
  *      url. Backend reports the new id; outcome adopts it (#25323 / #25326 / #46137).
  */
 import { chromium, type Browser, type CDPSession } from "playwright-core";
-import { resolveOperationTargetOutcome } from "../src/browser/routes/agent.snapshot-target.js";
 import { readPageTargetId } from "../src/browser/pw-session.js";
+import { resolveOperationTargetOutcome } from "../src/browser/routes/agent.snapshot-target.js";
 
 type RawTab = { targetId: string; url: string };
 

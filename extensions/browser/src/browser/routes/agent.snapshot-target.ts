@@ -11,9 +11,9 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
  * - When the backend reports nothing (page closed or detached), the acted-on
  *   identity is returned so callers require a fresh selection.
  *
- * Extension-relay stable tab identity vs volatile attachment identity, and
- * Chrome MCP existing-session operation outcomes, are deferred to their backend
- * owners; those paths currently keep the acted-on id until wired.
+ * Extension-relay profiles use Playwright `readPageTargetId` on the acted-on page.
+ * Chrome MCP existing-session reports operation-owned ids via tab-list membership
+ * after navigate/act; when the acted-on tab is gone, callers keep the stale id.
  */
 export function resolveOperationTargetOutcome(opts: {
   actedOnTargetId: string;

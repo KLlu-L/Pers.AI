@@ -191,6 +191,16 @@ async function runExistingSessionActionWithNavigationGuard<T>(params: {
   return result as T;
 }
 
+async function readChromeMcpOperationTargetId(params: {
+  listTabs: () => Promise<Array<{ targetId: string }>>;
+  actedOnTargetId: string;
+}): Promise<string | null> {
+  const tabs = await params.listTabs();
+  return tabs.some((entry) => entry.targetId === params.actedOnTargetId)
+    ? params.actedOnTargetId
+    : null;
+}
+
 function buildExistingSessionWaitPredicate(params: {
   text?: string;
   textGone?: string;
@@ -471,7 +481,10 @@ export function registerBrowserAgentActRoutes(
           options?: { resolveCurrentTarget?: boolean; operationTargetId?: string | null },
         ) => {
           const shouldResolveCurrentTarget =
-            options?.resolveCurrentTarget && (!isExistingSession || hasNavigationResultPolicy);
+            options?.resolveCurrentTarget &&
+            (!isExistingSession ||
+              hasNavigationResultPolicy ||
+              options.operationTargetId !== undefined);
           const responseTargetId = shouldResolveCurrentTarget
             ? resolveOperationTargetOutcome({
                 actedOnTargetId: tab.targetId,
@@ -514,6 +527,14 @@ export function registerBrowserAgentActRoutes(
             targetId: tab.targetId,
             ...existingSessionCallOptions,
           };
+          const listExistingSessionTabs = () => profileCtx.listTabs(existingSessionCallOptions);
+          const existingSessionActTargetOptions = async () => ({
+            resolveCurrentTarget: true as const,
+            operationTargetId: await readChromeMcpOperationTargetId({
+              listTabs: listExistingSessionTabs,
+              actedOnTargetId: tab.targetId,
+            }),
+          });
           const initialTabTargetIds = hasNavigationResultPolicy
             ? new Set(
                 (await profileCtx.listTabs(existingSessionCallOptions)).map(
@@ -527,8 +548,7 @@ export function registerBrowserAgentActRoutes(
             listTabs: () => profileCtx.listTabs(existingSessionCallOptions),
             initialTabTargetIds,
           };
-          // Chrome MCP existing-session paths defer operation-owned target ids;
-          // jsonOk keeps the acted-on id until the MCP backend reports outcomes.
+          // Chrome MCP reports operation-owned target ids via tab-list membership.
           const unsupportedMessage = getExistingSessionUnsupportedMessage(action);
           if (unsupportedMessage) {
             return jsonActError(
@@ -549,7 +569,7 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "clickCoords":
               await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -563,7 +583,7 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "type":
               await runExistingSessionActionWithNavigationGuard({
                 execute: async () => {
@@ -581,7 +601,7 @@ export function registerBrowserAgentActRoutes(
                 },
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "press":
               await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -591,7 +611,7 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "hover":
               await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -601,7 +621,7 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "scrollIntoView":
               await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -612,7 +632,7 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "drag":
               await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -623,7 +643,7 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "select":
               await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -634,7 +654,7 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "fill":
               await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -647,14 +667,14 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk(undefined, { resolveCurrentTarget: true });
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "resize":
               await resizeChromeMcpPage({
                 ...existingSessionTarget,
                 width: action.width,
                 height: action.height,
               });
-              return await jsonOk();
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "wait":
               await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -671,7 +691,7 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk();
+              return await jsonOk(undefined, await existingSessionActTargetOptions());
             case "evaluate": {
               const result = await runExistingSessionActionWithNavigationGuard({
                 execute: () =>
@@ -685,14 +705,17 @@ export function registerBrowserAgentActRoutes(
                   }),
                 guard: existingSessionNavigationGuard,
               });
-              return await jsonOk({ result }, { resolveCurrentTarget: true });
+              return await jsonOk({ result }, await existingSessionActTargetOptions());
             }
             case "close":
               await profileCtx.closeTab(tab.targetId, {
                 ...existingSessionCallOptions,
                 exactTargetId: true,
               });
-              return await jsonOk();
+              return await jsonOk(undefined, {
+                resolveCurrentTarget: true,
+                operationTargetId: null,
+              });
             case "batch":
               return jsonActError(
                 res,

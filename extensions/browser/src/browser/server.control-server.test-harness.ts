@@ -320,7 +320,7 @@ const passThroughActDispatch: Record<string, PassThroughActDispatch> = {
 pwMocks.executeActViaPlaywright.mockImplementation(
   async (opts: ExecuteActMockOptions | undefined) => {
     if (!opts) {
-      return {};
+      return { targetId: undefined };
     }
     const { cdpUrl, action, targetId, ssrfPolicy, browserProxyMode, evaluateEnabled, signal } =
       opts;
