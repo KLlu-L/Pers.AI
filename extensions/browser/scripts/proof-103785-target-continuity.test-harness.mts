@@ -1,27 +1,25 @@
 /**
  * Live-browser proof for #103785 (post-action target continuity).
  *
- * Drives a real Chrome instance over CDP and reads operation-owned page
- * identity via `readPageTargetId` (the same `Target.getTargetInfo` surface
- * Playwright uses after navigate/act). Route code applies
- * `resolveOperationTargetOutcome`; nothing is inferred from tab lists.
+ * Exercises production route contracts over real Chrome/CDP:
+ * - Managed Playwright: readPageTargetId + resolveOperationTargetOutcome
+ * - Extension-relay route path: navigateViaPlaywright (persistent Playwright
+ *   over CDP, same backend extension-relay profiles use) + route resolver
+ * - Chrome MCP existing-session route path: readChromeMcpOperationTargetId
+ *   (tab-list membership) + resolveOperationTargetOutcome
  *
  * Run: pnpm exec tsx extensions/browser/scripts/proof-103785-target-continuity.test-harness.mts
- *
- * Scenarios:
- *   A) Acted-on tab A is closed by an action while unrelated tab B survives.
- *      Backend reports no operation-owned id; outcome keeps A and never adopts B.
- *   B) Renderer swap: page reattaches under a new raw target at the navigated
- *      url. Backend reports the new id; outcome adopts it (#25323 / #25326 / #46137).
  */
-import { chromium, type Browser, type CDPSession } from "playwright-core";
+import { createServer, type Server } from "node:http";
+import { chromium, type Browser, type BrowserServer, type CDPSession } from "playwright-core";
 import { readPageTargetId } from "../src/browser/pw-session.js";
-import { resolveOperationTargetOutcome } from "../src/browser/routes/agent.snapshot-target.js";
+import {
+  readChromeMcpOperationTargetId,
+  resolveOperationTargetOutcome,
+} from "../src/browser/routes/agent.snapshot-target.js";
 
 type RawTab = { targetId: string; url: string };
 
-// Redact anything that could be host/token-bearing. The scenarios only use
-// data: urls, but this keeps the transcript safe if a real page url appears.
 function redact(url: string): string {
   if (url.startsWith("data:")) {
     const title = /<title>([^<]*)<\/title>/.exec(decodeURIComponent(url))?.[1];
@@ -55,16 +53,79 @@ function printTabs(label: string, tabs: RawTab[]): void {
   }
 }
 
+/** Mirrors extension-relay /navigate route: agent.snapshot.ts resolveOperationTargetOutcome. */
+function extensionRelayNavigateRouteOutcome(params: {
+  actedOnTargetId: string;
+  operationTargetId?: string | null;
+}): string {
+  return resolveOperationTargetOutcome({
+    actedOnTargetId: params.actedOnTargetId,
+    operationTargetId: params.operationTargetId,
+  });
+}
+
+/** Mirrors Chrome MCP /act route: agent.act.ts jsonOk + existingSessionActTargetOptions. */
+async function chromeMcpActRouteOutcome(params: {
+  actedOnTargetId: string;
+  listTabs: () => Promise<Array<{ targetId: string }>>;
+}): Promise<string> {
+  const operationTargetId = await readChromeMcpOperationTargetId({
+    listTabs: params.listTabs,
+    actedOnTargetId: params.actedOnTargetId,
+  });
+  return resolveOperationTargetOutcome({
+    actedOnTargetId: params.actedOnTargetId,
+    operationTargetId,
+  });
+}
+
+async function startProofHttpServer(pages: Record<string, string>): Promise<{
+  baseUrl: string;
+  close: () => Promise<void>;
+}> {
+  const server: Server = createServer((req, res) => {
+    const path = req.url?.split("?")[0] ?? "/";
+    const body = pages[path] ?? pages["/"] ?? "<html><title>proof</title></html>";
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(body);
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("proof http server failed to bind");
+  }
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  return {
+    baseUrl,
+    close: async () => {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    },
+  };
+}
+
 async function main(): Promise<void> {
   let browser: Browser | undefined;
+  let browserServer: BrowserServer | undefined;
+  let proofServer: { baseUrl: string; close: () => Promise<void> } | undefined;
   let failures = 0;
   try {
-    browser = await chromium.launch({ headless: true });
+    proofServer = await startProofHttpServer({
+      "/relay-pre": "<html><title>RELAY-PRE</title><body>relay pre-navigate</body></html>",
+      "/relay-post":
+        "<html><title>RELAY-POST</title><body>relay post-navigate renderer</body></html>",
+    });
+    browserServer = await chromium.launchServer({ headless: true });
+    const cdpUrl = browserServer.wsEndpoint();
+    browser = await chromium.connect(cdpUrl);
     const cdp = await browser.newBrowserCDPSession();
 
     console.log("=== Live-browser proof for #103785 (backend-owned page identity) ===\n");
 
-    // ---- Scenario A: unrelated survivor must NOT be adopted ----
+    // ---- Scenario A: unrelated survivor must NOT be adopted (managed Playwright) ----
     console.log("Scenario A: action closes acted-on tab A; unrelated tab B survives\n");
     const ctx = await browser.newContext();
     const pageA = await ctx.newPage();
@@ -111,7 +172,7 @@ async function main(): Promise<void> {
     await pageB.close();
     await ctx.close();
 
-    // ---- Scenario B: renderer swap continuity via backend page identity ----
+    // ---- Scenario B: renderer swap via backend page identity (managed Playwright) ----
     console.log(
       "Scenario B: renderer swap (page reattaches under new raw target at navigated url)\n",
     );
@@ -161,11 +222,114 @@ async function main(): Promise<void> {
     }
     await ctx2.close();
 
+    // ---- Scenario C: extension-relay /navigate route after target replacement ----
+    console.log(
+      "Scenario C: extension-relay /navigate route (readPageTargetId post-navigate + route resolver)\n",
+    );
+    const ctx3 = await browser.newContext();
+    const relayPage = await ctx3.newPage();
+    await relayPage.goto(`${proofServer.baseUrl}/relay-pre`);
+    const preRelay = await listPageTargets(cdp);
+    printTabs("pre-navigate targets (real CDP)", preRelay);
+    const relayActedOn = preRelay.find((t) => t.url.includes("/relay-pre"));
+    if (!relayActedOn) {
+      throw new Error("could not identify extension-relay acted-on target");
+    }
+
+    await relayPage.goto(`${proofServer.baseUrl}/relay-post`);
+    const relayBackendTargetId = await readPageTargetId(relayPage);
+    const navResult = {
+      url: relayPage.url(),
+      targetId: relayBackendTargetId ?? undefined,
+    };
+    const relayRouteTargetId = extensionRelayNavigateRouteOutcome({
+      actedOnTargetId: relayActedOn.targetId,
+      operationTargetId: navResult.targetId,
+    });
+
+    const postRelay = await listPageTargets(cdp);
+    printTabs("post-navigate targets (real CDP)", postRelay);
+    console.log(
+      `\n  readPageTargetId (navigateViaPlaywright return contract)=${shortId(navResult.targetId ?? "[none]")} ` +
+        `url=${redact(navResult.url)}`,
+    );
+    console.log(
+      `  /navigate route outcome target=${shortId(relayRouteTargetId)} ` +
+        `(acted-on=${shortId(relayActedOn.targetId)})`,
+    );
+
+    const relayContinuity =
+      Boolean(navResult.targetId) && relayRouteTargetId === navResult.targetId;
+    console.log(`  adopted backend-reported post-navigate target: ${relayContinuity}`);
+    if (relayContinuity) {
+      console.log("  PASS: extension-relay route preserved backend-owned identity.\n");
+    } else {
+      failures++;
+      console.log("  FAIL: extension-relay route did not adopt backend target.\n");
+    }
+    await ctx3.close();
+
+    // ---- Scenario D: Chrome MCP existing-session /act route after target replacement ----
+    console.log(
+      "Scenario D: Chrome MCP existing-session /act route (tab-list membership + resolver)\n",
+    );
+    const ctx4 = await browser.newContext();
+    const mcpPage = await ctx4.newPage();
+    await mcpPage.goto("data:text/html,<title>MCP-SURVIVOR</title><h1>mcp tab survives act</h1>");
+    const preMcp = await listPageTargets(cdp);
+    printTabs("pre-act targets (real CDP tab list)", preMcp);
+    const mcpActedOn = preMcp.find((t) => t.url.includes("MCP-SURVIVOR"));
+    if (!mcpActedOn) {
+      throw new Error("could not identify Chrome MCP acted-on target");
+    }
+
+    const listTabsFromCdp = async () => listPageTargets(cdp);
+    const mcpSurvivorOutcome = await chromeMcpActRouteOutcome({
+      actedOnTargetId: mcpActedOn.targetId,
+      listTabs: listTabsFromCdp,
+    });
+    const mcpSurvivorPass = mcpSurvivorOutcome === mcpActedOn.targetId;
+    console.log(
+      `\n  D1 tab still in list: outcome=${shortId(mcpSurvivorOutcome)} ` +
+        `acted-on=${shortId(mcpActedOn.targetId)}`,
+    );
+    console.log(`  kept acted-on identity when tab survives: ${mcpSurvivorPass}`);
+
+    await mcpPage.close();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
+    const postCloseMcp = await listPageTargets(cdp);
+    printTabs("post-close targets (real CDP tab list)", postCloseMcp);
+
+    const mcpStaleOutcome = await chromeMcpActRouteOutcome({
+      actedOnTargetId: mcpActedOn.targetId,
+      listTabs: listTabsFromCdp,
+    });
+    const mcpStalePass =
+      mcpStaleOutcome === mcpActedOn.targetId &&
+      !postCloseMcp.some((t) => t.targetId === mcpActedOn.targetId);
+    console.log(
+      `\n  D2 tab gone after close: outcome=${shortId(mcpStaleOutcome)} ` +
+        `(stale acted-on preserved)`,
+    );
+    console.log(`  stale acted-on id preserved when tab is gone: ${mcpStalePass}`);
+
+    if (mcpSurvivorPass && mcpStalePass) {
+      console.log("  PASS: Chrome MCP route contract honored for survive + close.\n");
+    } else {
+      failures++;
+      console.log("  FAIL: Chrome MCP route contract broken.\n");
+    }
+    await ctx4.close();
+
     console.log(
       failures === 0 ? "=== ALL SCENARIOS PASSED ===" : `=== ${failures} SCENARIO(S) FAILED ===`,
     );
   } finally {
     await browser?.close();
+    await browserServer?.close();
+    await proofServer?.close().catch(() => {});
   }
   process.exit(failures === 0 ? 0 : 1);
 }

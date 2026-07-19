@@ -22,3 +22,14 @@ export function resolveOperationTargetOutcome(opts: {
   const owned = normalizeOptionalString(opts.operationTargetId) ?? "";
   return owned || opts.actedOnTargetId;
 }
+
+/** Chrome MCP existing-session: tab-list membership is the backend-owned signal. */
+export async function readChromeMcpOperationTargetId(params: {
+  listTabs: () => Promise<Array<{ targetId: string }>>;
+  actedOnTargetId: string;
+}): Promise<string | null> {
+  const tabs = await params.listTabs();
+  return tabs.some((entry) => entry.targetId === params.actedOnTargetId)
+    ? params.actedOnTargetId
+    : null;
+}

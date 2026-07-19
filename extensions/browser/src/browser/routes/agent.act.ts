@@ -50,7 +50,10 @@ import {
   withRouteTabContext,
   SELECTOR_UNSUPPORTED_MESSAGE,
 } from "./agent.shared.js";
-import { resolveOperationTargetOutcome } from "./agent.snapshot-target.js";
+import {
+  readChromeMcpOperationTargetId,
+  resolveOperationTargetOutcome,
+} from "./agent.snapshot-target.js";
 import { EXISTING_SESSION_LIMITS } from "./existing-session-limits.js";
 import { readRoutePositiveInteger, readRouteTimerTimeoutMs } from "./route-numeric.js";
 import type { BrowserRouteRegistrar } from "./types.js";
@@ -189,16 +192,6 @@ async function runExistingSessionActionWithNavigationGuard<T>(params: {
   }
 
   return result as T;
-}
-
-async function readChromeMcpOperationTargetId(params: {
-  listTabs: () => Promise<Array<{ targetId: string }>>;
-  actedOnTargetId: string;
-}): Promise<string | null> {
-  const tabs = await params.listTabs();
-  return tabs.some((entry) => entry.targetId === params.actedOnTargetId)
-    ? params.actedOnTargetId
-    : null;
 }
 
 function buildExistingSessionWaitPredicate(params: {

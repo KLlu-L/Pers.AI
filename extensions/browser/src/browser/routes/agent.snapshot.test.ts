@@ -1,6 +1,9 @@
 // Browser tests cover agent.snapshot plugin behavior.
 import { describe, expect, it } from "vitest";
-import { resolveOperationTargetOutcome } from "./agent.snapshot-target.js";
+import {
+  readChromeMcpOperationTargetId,
+  resolveOperationTargetOutcome,
+} from "./agent.snapshot-target.js";
 
 describe("resolveOperationTargetOutcome", () => {
   it("returns the acted-on target when the backend reports no operation-owned id", () => {
@@ -48,5 +51,36 @@ describe("resolveOperationTargetOutcome", () => {
         operationTargetId: "reattached-renderer",
       }),
     ).toBe("reattached-renderer");
+  });
+});
+
+describe("readChromeMcpOperationTargetId", () => {
+  it("returns the acted-on target when it is still present in the tab list", async () => {
+    await expect(
+      readChromeMcpOperationTargetId({
+        actedOnTargetId: "tab-a",
+        listTabs: async () => [{ targetId: "tab-a" }, { targetId: "tab-b" }],
+      }),
+    ).resolves.toBe("tab-a");
+  });
+
+  it("returns null when the acted-on target is gone from the tab list", async () => {
+    await expect(
+      readChromeMcpOperationTargetId({
+        actedOnTargetId: "tab-a",
+        listTabs: async () => [{ targetId: "tab-b" }],
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it("does not adopt a different tab when the acted-on target is gone", async () => {
+    const outcome = resolveOperationTargetOutcome({
+      actedOnTargetId: "tab-a",
+      operationTargetId: await readChromeMcpOperationTargetId({
+        actedOnTargetId: "tab-a",
+        listTabs: async () => [{ targetId: "tab-b" }],
+      }),
+    });
+    expect(outcome).toBe("tab-a");
   });
 });
