@@ -7,7 +7,7 @@
  * (`resolveTargetIdAfterNavigate`). Nothing is mocked: the target ids and urls
  * printed below come from a real browser session.
  *
- * Run: pnpm exec tsx extensions/browser/scripts/proof-103785-target-continuity.mts
+ * Run: pnpm exec tsx extensions/browser/scripts/proof-103785-target-continuity.test-harness.mts
  *
  * Scenarios:
  *   A) Acted-on tab A is closed by an action while an unrelated tab B survives.
@@ -122,9 +122,12 @@ async function main(): Promise<void> {
     await ctx.close();
 
     // ---- Scenario B: renderer swap continuity is preserved ----
-    console.log("Scenario B: renderer swap (old raw target detached, page reattaches at navigated url)\n");
+    console.log(
+      "Scenario B: renderer swap (old raw target detached, page reattaches at navigated url)\n",
+    );
     const ctx2 = await browser.newContext();
-    const navigatedUrl = "data:text/html,<title>SWAPPED</title><h1>reattached at navigated url</h1>";
+    const navigatedUrl =
+      "data:text/html,<title>SWAPPED</title><h1>reattached at navigated url</h1>";
 
     const pageC = await ctx2.newPage();
     await pageC.goto("data:text/html,<title>PRE-SWAP</title><h1>pre-swap renderer</h1>");
@@ -176,7 +179,9 @@ async function main(): Promise<void> {
     }
     await ctx2.close();
 
-    console.log(failures === 0 ? "=== ALL SCENARIOS PASSED ===" : `=== ${failures} SCENARIO(S) FAILED ===`);
+    console.log(
+      failures === 0 ? "=== ALL SCENARIOS PASSED ===" : `=== ${failures} SCENARIO(S) FAILED ===`,
+    );
   } finally {
     await browser?.close();
   }
