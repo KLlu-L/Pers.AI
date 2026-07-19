@@ -1,6 +1,6 @@
 // Extension relay bridge: CDP target synthesis and extension command routing.
 import { describe, expect, it } from "vitest";
-import { ExtensionRelayBridge } from "./relay-bridge.js";
+import { ExtensionRelayBridge, relayPublicTargetId } from "./relay-bridge.js";
 import type { ExtensionToRelayMessage, RelayToExtensionMessage } from "./relay-protocol.js";
 
 /** In-memory socket capturing every frame the bridge sends. */
@@ -121,7 +121,7 @@ describe("ExtensionRelayBridge", () => {
       targetInfo?: { targetId?: string; browserContextId?: string };
       sessionId?: string;
     };
-    expect(params.targetInfo?.targetId).toBe("target-1");
+    expect(params.targetInfo?.targetId).toBe(relayPublicTargetId(1));
     expect(params.targetInfo?.browserContextId).toBe("openclaw-extension-context");
     expect(typeof params.sessionId).toBe("string");
   });
@@ -183,7 +183,7 @@ describe("ExtensionRelayBridge", () => {
         id: 3,
         sessionId: browserSessionId,
         method: "Target.attachToTarget",
-        params: { targetId: "target-1", flatten: true },
+        params: { targetId: relayPublicTargetId(1), flatten: true },
       }),
     );
     await flush();
@@ -265,7 +265,7 @@ describe("ExtensionRelayBridge", () => {
     await flush();
 
     const response = client.frames().find((frame) => frame.id === 2);
-    expect(response?.result).toMatchObject({ targetId: "target-999" });
+    expect(response?.result).toMatchObject({ targetId: relayPublicTargetId(999) });
   });
 
   it("emits Target.detachedFromTarget when a shared tab leaves the group", async () => {
@@ -386,6 +386,50 @@ describe("ExtensionRelayBridge", () => {
     await flush();
     const response = client.frames().find((frame) => frame.id === 2);
     expect(response?.error).toBeTruthy();
+  });
+
+  it("preserves relay-owned public target id across renderer detach and reattach", async () => {
+    const bridge = new ExtensionRelayBridge();
+    const { handlers } = wireExtension(bridge);
+    sendHello(handlers);
+
+    const client = new FakeSocket();
+    const cdp = bridge.attachCdpClientSocket(client);
+    cdp.onMessage(
+      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
+    );
+    await flush();
+
+    const publicId = relayPublicTargetId(1);
+    const attached = client.frames().find((frame) => frame.method === "Target.attachedToTarget");
+    expect((attached?.params as { targetInfo?: { targetId?: string } })?.targetInfo?.targetId).toBe(
+      publicId,
+    );
+
+    handlers.onMessage(
+      JSON.stringify({ type: "detached", tabId: 1, reason: "renderer-replaced" }),
+    );
+    await flush();
+    expect(
+      client.frames().some(
+        (frame) =>
+          frame.method === "Target.detachedFromTarget" &&
+          (frame.params as { targetId?: string })?.targetId === publicId,
+      ),
+    ).toBe(true);
+
+    cdp.onMessage(
+      JSON.stringify({ id: 2, method: "Target.attachToTarget", params: { targetId: publicId } }),
+    );
+    await flush();
+    cdp.onMessage(
+      JSON.stringify({ id: 3, method: "Target.getTargetInfo", params: { targetId: publicId } }),
+    );
+    await flush();
+    const targetInfo = client.frames().find((frame) => frame.id === 3);
+    expect((targetInfo?.result as { targetInfo?: { targetId?: string } })?.targetInfo?.targetId).toBe(
+      publicId,
+    );
   });
 
   it("requires a hello frame before other extension messages", () => {

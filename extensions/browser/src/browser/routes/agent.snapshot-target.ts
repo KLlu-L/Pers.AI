@@ -12,6 +12,8 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
  *   identity is returned so callers require a fresh selection.
  *
  * Extension-relay profiles use Playwright `readPageTargetId` on the acted-on page.
+ * The relay bridge exposes a stable public target handle (`openclaw-relay-tab-{tabId}`)
+ * across chrome.debugger renderer detach/reattach; routes consume backend-owned ids only.
  * Chrome MCP existing-session reports operation-owned ids via tab-list membership
  * after navigate/act; when the acted-on tab is gone, callers keep the stale id.
  */
