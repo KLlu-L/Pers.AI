@@ -1008,9 +1008,10 @@ export function applyJobResult(
           }
         }
       }
-    } else if (opts?.scheduleMode === "preserve") {
-      // Forced recurring runs do not consume, replace, or repair a scheduled
-      // slot. Preserve the timestamp and its paced provenance as one unit.
+    } else if (!ownsSchedulerState && job.pacing !== undefined) {
+      // An operator run on a paced job never consumes, replaces, or repairs the
+      // scheduled slot. Preserve the timestamp and its paced provenance as one
+      // unit so a still-pending scheduled fire survives (#83538, #111331).
       job.state.nextRunAtMs = previousScheduleState.nextRunAtMs;
       job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
       job.state.forcePreservedNextRunAtMs = previousScheduleState.nextRunAtMs;
