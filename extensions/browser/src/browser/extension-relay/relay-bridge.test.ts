@@ -544,7 +544,7 @@ describe("ExtensionRelayBridge", () => {
 
   it("rejects stale handles after extension reconnect without reviving ordinals", async () => {
     const bridge = new ExtensionRelayBridge();
-    const { socket: firstExtSocket, handlers: firstHandlers } = wireExtension(bridge);
+    const { handlers: firstHandlers } = wireExtension(bridge);
     sendHello(firstHandlers);
 
     const client = new FakeSocket();
