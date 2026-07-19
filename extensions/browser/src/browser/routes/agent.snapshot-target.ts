@@ -11,10 +11,9 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
  * - When the backend reports nothing (page closed or detached), the acted-on
  *   identity is returned so callers require a fresh selection.
  *
- * Extension-relay profiles use Playwright `readPageTargetId` on the acted-on page.
- * The relay bridge exposes an instance-nonce-scoped opaque public handle per shared
- * tab, stable across chrome.debugger renderer detach/reattach until tab removal,
- * tab-id reuse, or relay restart; stale handles reject after restart/reconnect.
+ * Extension-relay profiles use Playwright `readPageTargetId` on the acted-on page
+ * (same backend path as managed Playwright). A stable relay public CDP identity
+ * contract is deferred to a separately approved browser-contract change.
  * Chrome MCP existing-session reports operation-owned ids via tab-list membership
  * after navigate/act; when the acted-on tab is gone, callers keep the stale id.
  */

@@ -79,17 +79,10 @@ function defaultTabs() {
   return [{ tabId: 1, url: "https://example.com", title: "Example", active: true }];
 }
 
-const RELAY_PUBLIC_HANDLE_PATTERN = /^openclaw-relay-[0-9a-f]+-\d+$/;
-
 const flush = () =>
   new Promise((resolve) => {
     setTimeout(resolve, 0);
   });
-
-function publicTargetIdFromAttach(client: FakeSocket): string {
-  const attached = client.frames().find((frame) => frame.method === "Target.attachedToTarget");
-  return (attached?.params as { targetInfo?: { targetId?: string } })?.targetInfo?.targetId ?? "";
-}
 
 describe("ExtensionRelayBridge", () => {
   it("reports the paired browser identity through Browser.getVersion", async () => {
@@ -128,7 +121,7 @@ describe("ExtensionRelayBridge", () => {
       targetInfo?: { targetId?: string; browserContextId?: string };
       sessionId?: string;
     };
-    expect(params.targetInfo?.targetId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
+    expect(params.targetInfo?.targetId).toBe("target-1");
     expect(params.targetInfo?.browserContextId).toBe("openclaw-extension-context");
     expect(typeof params.sessionId).toBe("string");
   });
@@ -185,15 +178,12 @@ describe("ExtensionRelayBridge", () => {
     )?.sessionId;
     expect(browserSessionId).toBeTruthy();
 
-    const pagePublicId = publicTargetIdFromAttach(client);
-    expect(pagePublicId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
-
     cdp.onMessage(
       JSON.stringify({
         id: 3,
         sessionId: browserSessionId,
         method: "Target.attachToTarget",
-        params: { targetId: pagePublicId, flatten: true },
+        params: { targetId: "target-1", flatten: true },
       }),
     );
     await flush();
@@ -275,9 +265,7 @@ describe("ExtensionRelayBridge", () => {
     await flush();
 
     const response = client.frames().find((frame) => frame.id === 2);
-    expect(response?.result).toMatchObject({
-      targetId: expect.stringMatching(RELAY_PUBLIC_HANDLE_PATTERN),
-    });
+    expect(response?.result).toMatchObject({ targetId: "target-999" });
   });
 
   it("emits Target.detachedFromTarget when a shared tab leaves the group", async () => {
@@ -398,174 +386,6 @@ describe("ExtensionRelayBridge", () => {
     await flush();
     const response = client.frames().find((frame) => frame.id === 2);
     expect(response?.error).toBeTruthy();
-  });
-
-  it("preserves relay-owned public target id across renderer detach and reattach", async () => {
-    const bridge = new ExtensionRelayBridge();
-    const { handlers } = wireExtension(bridge);
-    sendHello(handlers);
-
-    const client = new FakeSocket();
-    const cdp = bridge.attachCdpClientSocket(client);
-    cdp.onMessage(
-      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
-    );
-    await flush();
-
-    const publicId = publicTargetIdFromAttach(client);
-    expect(publicId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
-
-    handlers.onMessage(JSON.stringify({ type: "detached", tabId: 1, reason: "renderer-replaced" }));
-    await flush();
-    expect(
-      client
-        .frames()
-        .some(
-          (frame) =>
-            frame.method === "Target.detachedFromTarget" &&
-            (frame.params as { targetId?: string })?.targetId === publicId,
-        ),
-    ).toBe(true);
-
-    cdp.onMessage(
-      JSON.stringify({ id: 2, method: "Target.attachToTarget", params: { targetId: publicId } }),
-    );
-    await flush();
-    cdp.onMessage(
-      JSON.stringify({ id: 3, method: "Target.getTargetInfo", params: { targetId: publicId } }),
-    );
-    await flush();
-    const targetInfo = client.frames().find((frame) => frame.id === 3);
-    expect(
-      (targetInfo?.result as { targetInfo?: { targetId?: string } })?.targetInfo?.targetId,
-    ).toBe(publicId);
-  });
-
-  it("retires opaque public handles when a shared tab leaves the group", async () => {
-    const bridge = new ExtensionRelayBridge();
-    const { handlers } = wireExtension(bridge);
-    sendHello(handlers);
-
-    const client = new FakeSocket();
-    const cdp = bridge.attachCdpClientSocket(client);
-    cdp.onMessage(
-      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
-    );
-    await flush();
-    const retiredId = publicTargetIdFromAttach(client);
-
-    handlers.onMessage(JSON.stringify({ type: "tabs", tabs: [] }));
-    await flush();
-
-    cdp.onMessage(
-      JSON.stringify({ id: 2, method: "Target.attachToTarget", params: { targetId: retiredId } }),
-    );
-    await flush();
-    const response = client.frames().find((frame) => frame.id === 2);
-    expect(response?.error).toMatchObject({ code: -32602 });
-  });
-
-  it("mints a fresh opaque handle when Chrome reuses a tab id", async () => {
-    const bridge = new ExtensionRelayBridge();
-    const { handlers } = wireExtension(bridge);
-    sendHello(handlers);
-
-    const client = new FakeSocket();
-    const cdp = bridge.attachCdpClientSocket(client);
-    cdp.onMessage(
-      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
-    );
-    await flush();
-    const firstId = publicTargetIdFromAttach(client);
-
-    handlers.onMessage(JSON.stringify({ type: "tabs", tabs: [] }));
-    await flush();
-    handlers.onMessage(
-      JSON.stringify({
-        type: "tabs",
-        tabs: [{ tabId: 1, url: "https://reused.example", title: "Reused", active: true }],
-      }),
-    );
-    await flush();
-    cdp.onMessage(
-      JSON.stringify({ id: 2, method: "Target.setAutoAttach", params: { autoAttach: true } }),
-    );
-    await flush();
-    const secondAttach = client
-      .frames()
-      .filter((frame) => frame.method === "Target.attachedToTarget");
-    const secondId = (secondAttach.at(-1)?.params as { targetInfo?: { targetId?: string } })
-      ?.targetInfo?.targetId;
-    expect(secondId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
-    expect(secondId).not.toBe(firstId);
-
-    cdp.onMessage(
-      JSON.stringify({ id: 3, method: "Target.attachToTarget", params: { targetId: firstId } }),
-    );
-    await flush();
-    expect(client.frames().find((frame) => frame.id === 3)?.error).toMatchObject({ code: -32602 });
-  });
-
-  it("invalidates opaque handles after relay restart", async () => {
-    const bridge = new ExtensionRelayBridge();
-    const { handlers } = wireExtension(bridge);
-    sendHello(handlers);
-
-    const client = new FakeSocket();
-    const cdp = bridge.attachCdpClientSocket(client);
-    cdp.onMessage(
-      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
-    );
-    await flush();
-    const staleId = publicTargetIdFromAttach(client);
-    bridge.dispose();
-
-    const restarted = new ExtensionRelayBridge();
-    const { handlers: restartedHandlers } = wireExtension(restarted);
-    sendHello(restartedHandlers);
-    const restartedClient = new FakeSocket();
-    const restartedCdp = restarted.attachCdpClientSocket(restartedClient);
-    restartedCdp.onMessage(
-      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
-    );
-    await flush();
-    const freshId = publicTargetIdFromAttach(restartedClient);
-    expect(freshId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
-    expect(freshId).not.toBe(staleId);
-
-    restartedCdp.onMessage(
-      JSON.stringify({ id: 2, method: "Target.attachToTarget", params: { targetId: staleId } }),
-    );
-    await flush();
-    expect(restartedClient.frames().find((frame) => frame.id === 2)?.error).toMatchObject({
-      code: -32602,
-    });
-  });
-
-  it("rejects stale handles after extension reconnect without reviving ordinals", async () => {
-    const bridge = new ExtensionRelayBridge();
-    const { handlers: firstHandlers } = wireExtension(bridge);
-    sendHello(firstHandlers);
-
-    const client = new FakeSocket();
-    const cdp = bridge.attachCdpClientSocket(client);
-    cdp.onMessage(
-      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
-    );
-    await flush();
-    const preReconnectId = publicTargetIdFromAttach(client);
-
-    firstHandlers.onClose();
-    await flush();
-
-    const { handlers: reconnectedHandlers } = wireExtension(bridge);
-    sendHello(reconnectedHandlers);
-    cdp.onMessage(
-      JSON.stringify({ id: 2, method: "Target.setAutoAttach", params: { autoAttach: true } }),
-    );
-    await flush();
-    const postReconnectId = publicTargetIdFromAttach(client);
-    expect(postReconnectId).toBe(preReconnectId);
   });
 
   it("requires a hello frame before other extension messages", () => {
