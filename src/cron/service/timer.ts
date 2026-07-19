@@ -1244,8 +1244,6 @@ export function applyTriggerNoFireResult(
   result: { startedAt: number; endedAt: number; triggerEval: CronTriggerEvalOutcome },
   origin: CronRunOrigin,
 ): void {
-  const previousNextRunAtMs = job.state.nextRunAtMs;
-  const previousPacedNextRunAtMs = job.state.pacedNextRunAtMs;
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.updatedAtMs = result.endedAt;
@@ -1270,12 +1268,6 @@ export function applyTriggerNoFireResult(
     }
   }
   if (!ownsSchedulerState) {
-    return;
-  }
-  if (opts?.scheduleMode === "preserve") {
-    job.state.nextRunAtMs = previousNextRunAtMs;
-    job.state.pacedNextRunAtMs = previousPacedNextRunAtMs;
-    job.state.forcePreservedNextRunAtMs = previousNextRunAtMs;
     return;
   }
   job.state.pacedNextRunAtMs = undefined;
