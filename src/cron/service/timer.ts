@@ -811,6 +811,7 @@ export function applyJobResult(
   // Timer polling and the gateway on-exit watcher both consume the run and own
   // scheduler state; a manual `cron run` (operator) records the outcome only and
   // never deletes the job or perturbs counters/backoff/nextRunAtMs (#83538).
+  // A missing origin (e.g. startup replay) reconstructs a consuming scheduled run.
   const consumesOneShot = opts?.origin !== "operator";
   const ownsSchedulerState = opts?.origin !== "operator";
   job.state.runningAtMs = undefined;
