@@ -131,7 +131,7 @@ export async function testTeamsMeetingListening(
     Boolean(health?.lastCaptionAt && health.lastCaptionAt !== start.at) ||
     Boolean(health?.lastCaptionText && health.lastCaptionText !== start.text);
   const shouldWait =
-    health?.manualActionRequired !== true && Boolean(result.session.chrome?.launched);
+    health?.manualActionRequired !== true && Boolean(result.session.chrome?.browserTab?.targetId);
   let listenVerified = advanced();
   if (shouldWait && !listenVerified) {
     const deadline =
