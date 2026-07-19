@@ -177,6 +177,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     sessionAgentId: input.sessionManager.sessionAgentId,
     sessionManager,
     settingsManager,
+    toolResultPromptProjectionState,
   });
   input.lifecycle.onContextGuardsInstalled(contextGuards.remove);
 
