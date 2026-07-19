@@ -106,26 +106,24 @@ describe("runMessageAction send validation", () => {
   it.each([
     { name: "text", extra: { message: "caption" } },
     { name: "media", extra: { mediaUrl: "https://example.com/photo.jpg" } },
-  ])(
-    "rejects location sends mixed with $name before cross-context decoration",
-    async ({ extra }) => {
-      await expect(
-        runDrySend({
-          cfg: workspaceConfig,
-          actionParams: {
-            channel: "workspace",
-            target: "channel:C99999999",
-            location: { latitude: 48.858844, longitude: 2.294351 },
-            ...extra,
-          },
-          toolContext: {
-            currentChannelId: "C12345678",
-            currentChannelProvider: "workspace",
-          },
-        }),
-      ).rejects.toThrow(/cannot be combined/i);
-    },
-  );
+  ])("prefers $name when an optional location payload is also populated", async ({ extra }) => {
+    const result = await runDrySend({
+      cfg: workspaceConfig,
+      actionParams: {
+        channel: "workspace",
+        target: "channel:C99999999",
+        location: { latitude: 48.858844, longitude: 2.294351 },
+        ...extra,
+      },
+      toolContext: {
+        currentChannelId: "C12345678",
+        currentChannelProvider: "workspace",
+      },
+    });
+
+    expect(result.kind).toBe("send");
+    expect(result.payload).not.toHaveProperty("location");
+  });
 
   it("uses the current internal UI source as the message-tool-only send sink", async () => {
     const result = await runMessageAction({

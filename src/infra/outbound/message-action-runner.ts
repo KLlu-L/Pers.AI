@@ -1188,7 +1188,7 @@ async function buildSendPayloadParts(params: {
     Boolean(mediaHint) || mediaUrlHints.length > 0 || attachmentMediaHints.length > 0;
   const hasPresentation = hasMessagePresentationBlocks(actionParams.presentation);
   const hasInteractive = hasLegacyInteractiveReplyBlocks(actionParams.interactive);
-  const location = normalizeOutboundLocation(actionParams.location);
+  let location = normalizeOutboundLocation(actionParams.location);
   const caption = readStringParam(actionParams, "caption", { allowEmpty: true }) ?? "";
   let message =
     readStringParam(actionParams, "message", {
@@ -1249,7 +1249,12 @@ async function buildSendPayloadParts(params: {
     location &&
     (message.trim() || mergedMediaUrls.length > 0 || hasPresentation || hasInteractive)
   ) {
-    throw new Error("Location sends cannot be combined with message text or media.");
+    // Location is a standalone send mode. Some tool-call generators populate
+    // optional structured arguments even when the user asked for a normal
+    // text/media send. Prefer the explicit reply payload instead of turning a
+    // harmless extra location object into a total delivery failure.
+    delete actionParams.location;
+    location = undefined;
   }
 
   if (params.channel && params.target) {
