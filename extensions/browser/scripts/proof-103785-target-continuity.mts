@@ -89,7 +89,9 @@ async function main(): Promise<void> {
     // The action closes/replaces the acted-on target A (real close over CDP).
     await pageA.close();
     // Give Chrome a moment to drop the destroyed target from the list.
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
 
     const afterAction = await listPageTargets(cdp);
     printTabs("post-action targets (real CDP)", afterAction);
@@ -140,7 +142,9 @@ async function main(): Promise<void> {
     const pageSwapped = await ctx2.newPage();
     await pageSwapped.goto(navigatedUrl);
     await pageC.close();
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
 
     const afterSwap = await listPageTargets(cdp);
     printTabs("post-navigate targets (real CDP)", afterSwap);
