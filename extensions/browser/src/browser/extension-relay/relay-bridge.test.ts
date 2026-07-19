@@ -79,6 +79,8 @@ function defaultTabs() {
   return [{ tabId: 1, url: "https://example.com", title: "Example", active: true }];
 }
 
+const RELAY_PUBLIC_HANDLE_PATTERN = /^openclaw-relay-[0-9a-f]+-\d+$/;
+
 const flush = () =>
   new Promise((resolve) => {
     setTimeout(resolve, 0);
@@ -126,7 +128,7 @@ describe("ExtensionRelayBridge", () => {
       targetInfo?: { targetId?: string; browserContextId?: string };
       sessionId?: string;
     };
-    expect(params.targetInfo?.targetId).toMatch(/^openclaw-relay-\d+$/);
+    expect(params.targetInfo?.targetId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
     expect(params.targetInfo?.browserContextId).toBe("openclaw-extension-context");
     expect(typeof params.sessionId).toBe("string");
   });
@@ -184,7 +186,7 @@ describe("ExtensionRelayBridge", () => {
     expect(browserSessionId).toBeTruthy();
 
     const pagePublicId = publicTargetIdFromAttach(client);
-    expect(pagePublicId).toMatch(/^openclaw-relay-\d+$/);
+    expect(pagePublicId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
 
     cdp.onMessage(
       JSON.stringify({
@@ -274,7 +276,7 @@ describe("ExtensionRelayBridge", () => {
 
     const response = client.frames().find((frame) => frame.id === 2);
     expect(response?.result).toMatchObject({
-      targetId: expect.stringMatching(/^openclaw-relay-\d+$/),
+      targetId: expect.stringMatching(RELAY_PUBLIC_HANDLE_PATTERN),
     });
   });
 
@@ -411,7 +413,7 @@ describe("ExtensionRelayBridge", () => {
     await flush();
 
     const publicId = publicTargetIdFromAttach(client);
-    expect(publicId).toMatch(/^openclaw-relay-\d+$/);
+    expect(publicId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
 
     handlers.onMessage(JSON.stringify({ type: "detached", tabId: 1, reason: "renderer-replaced" }));
     await flush();
@@ -494,7 +496,7 @@ describe("ExtensionRelayBridge", () => {
       .filter((frame) => frame.method === "Target.attachedToTarget");
     const secondId = (secondAttach.at(-1)?.params as { targetInfo?: { targetId?: string } })
       ?.targetInfo?.targetId;
-    expect(secondId).toMatch(/^openclaw-relay-\d+$/);
+    expect(secondId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
     expect(secondId).not.toBe(firstId);
 
     cdp.onMessage(
@@ -524,12 +526,46 @@ describe("ExtensionRelayBridge", () => {
     const restartedClient = new FakeSocket();
     const restartedCdp = restarted.attachCdpClientSocket(restartedClient);
     restartedCdp.onMessage(
-      JSON.stringify({ id: 1, method: "Target.attachToTarget", params: { targetId: staleId } }),
+      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
     );
     await flush();
-    expect(restartedClient.frames().find((frame) => frame.id === 1)?.error).toMatchObject({
+    const freshId = publicTargetIdFromAttach(restartedClient);
+    expect(freshId).toMatch(RELAY_PUBLIC_HANDLE_PATTERN);
+    expect(freshId).not.toBe(staleId);
+
+    restartedCdp.onMessage(
+      JSON.stringify({ id: 2, method: "Target.attachToTarget", params: { targetId: staleId } }),
+    );
+    await flush();
+    expect(restartedClient.frames().find((frame) => frame.id === 2)?.error).toMatchObject({
       code: -32602,
     });
+  });
+
+  it("rejects stale handles after extension reconnect without reviving ordinals", async () => {
+    const bridge = new ExtensionRelayBridge();
+    const { socket: firstExtSocket, handlers: firstHandlers } = wireExtension(bridge);
+    sendHello(firstHandlers);
+
+    const client = new FakeSocket();
+    const cdp = bridge.attachCdpClientSocket(client);
+    cdp.onMessage(
+      JSON.stringify({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true } }),
+    );
+    await flush();
+    const preReconnectId = publicTargetIdFromAttach(client);
+
+    firstHandlers.onClose();
+    await flush();
+
+    const { handlers: reconnectedHandlers } = wireExtension(bridge);
+    sendHello(reconnectedHandlers);
+    cdp.onMessage(
+      JSON.stringify({ id: 2, method: "Target.setAutoAttach", params: { autoAttach: true } }),
+    );
+    await flush();
+    const postReconnectId = publicTargetIdFromAttach(client);
+    expect(postReconnectId).toBe(preReconnectId);
   });
 
   it("requires a hello frame before other extension messages", () => {

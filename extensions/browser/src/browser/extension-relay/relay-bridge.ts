@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 /**
  * Extension relay CDP bridge.
  *
@@ -104,6 +105,8 @@ export class ExtensionRelayBridge {
   private nextSeq = 1;
   private nextSessionOrdinal = 1;
   private nextPublicHandleOrdinal = 1;
+  /** Unique per bridge instance so handles cannot revive after relay restart. */
+  private readonly instanceNonce = crypto.randomBytes(8).toString("hex");
   private readonly retiredPublicTargetIds = new Set<string>();
   private pingTimer: NodeJS.Timeout | null = null;
   private readonly onStateChange?: () => void;
@@ -133,7 +136,7 @@ export class ExtensionRelayBridge {
   }
 
   private mintPublicTargetId(): string {
-    return `openclaw-relay-${this.nextPublicHandleOrdinal++}`;
+    return `openclaw-relay-${this.instanceNonce}-${this.nextPublicHandleOrdinal++}`;
   }
 
   private retirePublicTargetId(publicTargetId: string): void {
