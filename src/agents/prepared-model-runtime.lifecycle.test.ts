@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   ensureRuntimePluginsLoaded: vi.fn(),
   loadStaticCatalog: vi.fn<LoadStaticCatalog>(async () => []),
   configuredAgentIds: [] as string[],
+  warn: vi.fn(),
   mutationListener: undefined as
     | ((event: { agentDir?: string; affectsInheritedStores: boolean }) => void)
     | undefined,
@@ -80,7 +81,7 @@ vi.mock("./embedded-agent-runner/model.static-catalog.js", () => ({
 }));
 
 vi.mock("../logging/subsystem.js", () => ({
-  createSubsystemLogger: () => ({ warn: vi.fn() }),
+  createSubsystemLogger: () => ({ warn: mocks.warn }),
 }));
 
 import {
@@ -111,6 +112,7 @@ describe("prepared model runtime snapshots", () => {
     mocks.ensureRuntimePluginsLoaded.mockClear();
     mocks.loadStaticCatalog.mockClear();
     mocks.modelRegistry.fork.mockClear();
+    mocks.warn.mockClear();
     mocks.configuredAgentIds = [];
   });
 
@@ -169,6 +171,41 @@ describe("prepared model runtime snapshots", () => {
     await expect(prepareModelRuntimeSnapshot(input)).rejects.toThrow(
       "prepared model runtime owner was not published",
     );
+  });
+
+  it("retains only the latest idle direct-run owner", async () => {
+    const firstInput = {
+      config: {},
+      agentId: "default",
+      agentDir: "/tmp/standalone-retained-run-agent",
+      workspaceDir: "/tmp/standalone-retained-run-workspace",
+    };
+    const firstLease = await acquireAgentRunPreparedModelRuntime(firstInput, {
+      retainIdleRunOwner: true,
+    });
+    firstLease.release();
+
+    await expect(prepareModelRuntimeSnapshot(firstInput)).resolves.toBe(firstLease.snapshot);
+    const reusedLease = await acquireAgentRunPreparedModelRuntime(firstInput, {
+      retainIdleRunOwner: true,
+    });
+    reusedLease.release();
+    expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledOnce();
+
+    const secondInput = {
+      ...firstInput,
+      workspaceDir: "/tmp/standalone-retained-run-workspace-2",
+    };
+    const secondLease = await acquireAgentRunPreparedModelRuntime(secondInput, {
+      retainIdleRunOwner: true,
+    });
+    secondLease.release();
+
+    await expect(prepareModelRuntimeSnapshot(firstInput)).rejects.toThrow(
+      "prepared model runtime owner was not published",
+    );
+    await expect(prepareModelRuntimeSnapshot(secondInput)).resolves.toBe(secondLease.snapshot);
+    expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(2);
   });
 
   it("publishes an exact dynamic workspace owner at gateway run admission", async () => {
@@ -300,6 +337,50 @@ describe("prepared model runtime snapshots", () => {
     expect(secondLease.snapshot.workspaceDir).toBe(dynamicInput.workspaceDir);
     firstLease.release();
     secondLease.release();
+  });
+
+  it("rebases a reserved run identity through its configured agent directory", async () => {
+    mocks.configuredAgentIds = ["default", "openclaw"];
+    const config = {};
+    await refreshPreparedModelRuntimeSnapshots(config, { gatewayLifecycle: true });
+
+    const lease = await acquireAgentRunPreparedModelRuntime({
+      agentId: "openclaw",
+      config,
+      agentDir: "/tmp/unused-agent",
+      inheritedAuthDir: "/tmp/unused-agent",
+      workspaceDir: "/tmp/setup-probe-workspace",
+    });
+
+    expect(lease.snapshot).toMatchObject({
+      agentId: "openclaw",
+      agentDir: "/tmp/unused-agent",
+      workspaceDir: "/tmp/setup-probe-workspace",
+      config,
+    });
+    lease.release();
+  });
+
+  it("keeps an ordinary run bound to its configured agent identity", async () => {
+    mocks.configuredAgentIds = ["default", "secondary"];
+    const config = {};
+    await refreshPreparedModelRuntimeSnapshots(config, { gatewayLifecycle: true });
+
+    const lease = await acquireAgentRunPreparedModelRuntime({
+      agentId: "secondary",
+      config,
+      agentDir: "/tmp/unused-agent",
+      inheritedAuthDir: "/tmp/unused-agent",
+      workspaceDir: "/tmp/secondary-probe-workspace",
+    });
+
+    expect(lease.snapshot).toMatchObject({
+      agentId: "secondary",
+      agentDir: "/tmp/configured-secondary",
+      workspaceDir: "/tmp/secondary-probe-workspace",
+      config,
+    });
+    lease.release();
   });
 
   it("keeps a configured replacement after the matching dynamic lease releases", async () => {
@@ -669,6 +750,66 @@ describe("prepared model runtime snapshots", () => {
     const refreshed = await prepareModelRuntimeSnapshot({ config, agentDir });
     expect(refreshed).not.toBe(first);
     expect(mocks.discoverAuthStorage).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats an auth refresh superseded by a newer mutation as control flow", async () => {
+    const config = {};
+    const agentDir = "/tmp/prepared-model-runtime-auth-superseded";
+    await publishPreparedModelRuntimeSnapshot({ config, agentDir });
+    let finishFirstRefresh: (() => void) | undefined;
+    mocks.ensureOpenClawModelsJson.mockImplementationOnce(
+      async () =>
+        await new Promise<{ agentDir: string; wrote: false }>((resolve) => {
+          finishFirstRefresh = () => resolve({ agentDir, wrote: false });
+        }),
+    );
+
+    mocks.mutationListener?.({ agentDir, affectsInheritedStores: false });
+    await vi.waitFor(() => expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(2));
+    mocks.mutationListener?.({ agentDir, affectsInheritedStores: false });
+    finishFirstRefresh?.();
+
+    await vi.waitFor(() => expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(3));
+    await expect(prepareModelRuntimeSnapshot({ config, agentDir })).resolves.toMatchObject({
+      agentDir,
+    });
+    expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it("does not let a superseded owner hide a genuine sibling refresh failure", async () => {
+    const config = {};
+    const supersededDir = "/tmp/prepared-model-runtime-auth-superseded-sibling";
+    const failingDir = "/tmp/prepared-model-runtime-auth-failing-sibling";
+    await publishPreparedModelRuntimeSnapshot({ config, agentDir: supersededDir });
+    await publishPreparedModelRuntimeSnapshot({ config, agentDir: failingDir });
+    let finishSupersededRefresh: (() => void) | undefined;
+    let failSiblingRefresh: (() => void) | undefined;
+    mocks.ensureOpenClawModelsJson
+      .mockImplementationOnce(
+        async () =>
+          await new Promise<{ agentDir: string; wrote: false }>((resolve) => {
+            finishSupersededRefresh = () => resolve({ agentDir: supersededDir, wrote: false });
+          }),
+      )
+      .mockImplementationOnce(
+        async () =>
+          await new Promise<{ agentDir: string; wrote: false }>((_resolve, reject) => {
+            failSiblingRefresh = () => reject(new Error("genuine sibling refresh failure"));
+          }),
+      );
+
+    mocks.mutationListener?.({ affectsInheritedStores: true });
+    await vi.waitFor(() => expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(4));
+    mocks.mutationListener?.({ agentDir: supersededDir, affectsInheritedStores: false });
+    finishSupersededRefresh?.();
+    failSiblingRefresh?.();
+
+    await vi.waitFor(() =>
+      expect(mocks.warn).toHaveBeenCalledWith(
+        expect.stringContaining("genuine sibling refresh failure"),
+      ),
+    );
+    expect(mocks.warn).toHaveBeenCalledOnce();
   });
 
   it("refreshes owners that inherit the mutated auth directory", async () => {

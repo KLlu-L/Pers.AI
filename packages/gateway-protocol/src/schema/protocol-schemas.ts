@@ -152,6 +152,7 @@ import {
 } from "./audit-activity.js";
 import { AuditEventSchema, AuditListParamsSchema, AuditListResultSchema } from "./audit.js";
 import {
+  BoardCanvasDocumentSourceSchema,
   BoardChangedEventSchema,
   BoardCommandEventSchema,
   BoardCommandSchema,
@@ -173,6 +174,7 @@ import {
   BoardWidgetHtmlContentSchema,
   BoardWidgetMcpAppContentSchema,
   BoardWidgetMoveOpSchema,
+  BoardWidgetPutContentSchema,
   BoardWidgetPutParamsSchema,
   BoardWidgetRemoveOpSchema,
   BoardWidgetResizeOpSchema,
@@ -360,6 +362,9 @@ import {
   SystemChangeSourceSchema,
   SystemChangesListParamsSchema,
   SystemChangesListResultSchema,
+  SystemAgentChatHistoryParamsSchema,
+  SystemAgentChatHistoryResultSchema,
+  SystemAgentChatHistoryTurnSchema,
   SystemAgentChatParamsSchema,
   SystemAgentChatResultSchema,
   SystemAgentSetupActivateParamsSchema,
@@ -430,6 +435,14 @@ import {
   SecretsResolveParamsSchema,
   SecretsResolveResultSchema,
 } from "./secrets.js";
+import {
+  SessionDiscussionInfoParamsSchema,
+  SessionDiscussionInfoResultSchema,
+  SessionDiscussionInfoSchema,
+  SessionDiscussionOpenParamsSchema,
+  SessionDiscussionOpenResultSchema,
+  SessionDiscussionStateSchema,
+} from "./session-discussion.js";
 import { SessionPlacementProtocolSchemas } from "./session-placement.js";
 import {
   SessionCatalogCapabilitiesSchema,
@@ -589,7 +602,9 @@ export const ProtocolSchemas = {
   BoardMcpAppDescriptor: BoardMcpAppDescriptorSchema,
   BoardWidgetHtmlContent: BoardWidgetHtmlContentSchema,
   BoardWidgetMcpAppContent: BoardWidgetMcpAppContentSchema,
+  BoardCanvasDocumentSource: BoardCanvasDocumentSourceSchema,
   BoardWidgetContent: BoardWidgetContentSchema,
+  BoardWidgetPutContent: BoardWidgetPutContentSchema,
   BoardGetParams: BoardGetParamsSchema,
   BoardUpdateParams: BoardUpdateParamsSchema,
   BoardWidgetPutParams: BoardWidgetPutParamsSchema,
@@ -744,6 +759,12 @@ export const ProtocolSchemas = {
   SessionCompactionCheckpoint: SessionCompactionCheckpointSchema,
   SessionOperationEvent: SessionOperationEventSchema,
   ...SessionPlacementProtocolSchemas,
+  SessionDiscussionState: SessionDiscussionStateSchema,
+  SessionDiscussionInfo: SessionDiscussionInfoSchema,
+  SessionDiscussionInfoParams: SessionDiscussionInfoParamsSchema,
+  SessionDiscussionInfoResult: SessionDiscussionInfoResultSchema,
+  SessionDiscussionOpenParams: SessionDiscussionOpenParamsSchema,
+  SessionDiscussionOpenResult: SessionDiscussionOpenResultSchema,
   SessionsCompactionListParams: SessionsCompactionListParamsSchema,
   SessionsCompactionGetParams: SessionsCompactionGetParamsSchema,
   SessionsCompactionBranchParams: SessionsCompactionBranchParamsSchema,
@@ -834,6 +855,9 @@ export const ProtocolSchemas = {
   ConfigSchemaLookupResult: ConfigSchemaLookupResultSchema,
   SystemAgentChatParams: SystemAgentChatParamsSchema,
   SystemAgentChatResult: SystemAgentChatResultSchema,
+  SystemAgentChatHistoryParams: SystemAgentChatHistoryParamsSchema,
+  SystemAgentChatHistoryTurn: SystemAgentChatHistoryTurnSchema,
+  SystemAgentChatHistoryResult: SystemAgentChatHistoryResultSchema,
   SystemChangeEntry: SystemChangeEntrySchema,
   SystemChangeKind: SystemChangeKindSchema,
   SystemChangeSource: SystemChangeSourceSchema,
