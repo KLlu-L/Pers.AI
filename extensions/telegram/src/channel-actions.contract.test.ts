@@ -17,7 +17,16 @@ describe("telegram actions contract", () => {
             },
           },
         } as OpenClawConfig,
-        expectedActions: ["send", "poll", "react", "delete", "edit", "topic-create", "topic-edit"],
+        expectedActions: [
+          "send",
+          "send-location",
+          "poll",
+          "react",
+          "delete",
+          "edit",
+          "topic-create",
+          "topic-edit",
+        ],
         expectedCapabilities: ["delivery-pin", "presentation"],
       },
     ],
@@ -99,7 +108,7 @@ describe("telegram actions contract", () => {
     expect(capabilities).toContain("inlineButtons");
   });
 
-  it("advertises rich send parameters without adding Telegram-only actions", () => {
+  it("advertises an explicit Telegram location action", () => {
     const discovery = telegramPlugin.actions?.describeMessageTool?.({
       cfg: {
         channels: { telegram: { botToken: "test-token-placeholder" } },
@@ -110,9 +119,73 @@ describe("telegram actions contract", () => {
     const properties = Object.assign({}, ...contributions.map((entry) => entry.properties));
 
     expect(discovery?.actions).not.toContain("sendVideoNote");
-    expect(discovery?.actions).not.toContain("sendLocation");
+    expect(discovery?.actions).toContain("send-location");
     expect(properties).toHaveProperty("asVideoNote");
     expect(properties).toHaveProperty("location");
+    expect(contributions.find((entry) => entry.properties.asVideoNote)?.visibility).toBe(
+      "all-configured",
+    );
+    expect(contributions.find((entry) => entry.properties.location)?.actions).toEqual([
+      "send",
+      "send-location",
+    ]);
+    expect(contributions.find((entry) => entry.properties.location)?.visibility).toBe(
+      "current-channel",
+    );
+  });
+
+  it("normalizes model-authored Telegram send modes before shared dispatch", () => {
+    const normalize = telegramPlugin.actions?.normalizeMessageActionRequest;
+    const location = { latitude: 48.858844, longitude: 2.294351 };
+
+    expect(
+      normalize?.({
+        action: "send",
+        args: { message: "hello", location },
+        origin: "message-tool",
+      }),
+    ).toEqual({
+      action: "send",
+      args: { message: "hello" },
+    });
+    expect(
+      normalize?.({
+        action: "send",
+        args: { image: "https://example.com/photo.jpg", location },
+        origin: "message-tool",
+      }),
+    ).toEqual({ action: "send", args: { image: "https://example.com/photo.jpg" } });
+    expect(
+      normalize?.({
+        action: "send",
+        args: { buffer: "base64-data", location },
+        origin: "message-tool",
+      }),
+    ).toEqual({ action: "send", args: { buffer: "base64-data" } });
+    expect(normalize?.({ action: "send", args: { location }, origin: "message-tool" })).toEqual({
+      action: "send",
+      args: { location },
+    });
+    expect(
+      normalize?.({ action: "send-location", args: { location }, origin: "message-tool" }),
+    ).toEqual({
+      action: "send",
+      args: { location },
+    });
+    expect(() =>
+      normalize?.({
+        action: "send-location",
+        args: { message: "meet here", location },
+        origin: "message-tool",
+      }),
+    ).toThrow(/cannot be combined/i);
+    expect(
+      normalize?.({
+        action: "send",
+        args: { message: "hello", location },
+        origin: "direct",
+      }),
+    ).toEqual({ action: "send", args: { message: "hello", location } });
   });
 
   it("does not advertise inline buttons for non-empty legacy Telegram capabilities without inlineButtons", () => {

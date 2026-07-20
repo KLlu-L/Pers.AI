@@ -275,6 +275,14 @@ const telegramMessageActions: ChannelMessageActionAdapter = {
     getOptionalTelegramRuntime()?.channel?.telegram?.messageActions?.describeMessageTool?.(ctx) ??
     telegramMessageActionsImpl.describeMessageTool?.(ctx) ??
     null,
+  normalizeMessageActionRequest: (ctx) =>
+    getOptionalTelegramRuntime()?.channel?.telegram?.messageActions?.normalizeMessageActionRequest?.(
+      ctx,
+    ) ??
+    telegramMessageActionsImpl.normalizeMessageActionRequest?.(ctx) ?? {
+      action: ctx.action,
+      args: ctx.args,
+    },
   resolveCliActionRequest: (ctx) =>
     getOptionalTelegramRuntime()?.channel?.telegram?.messageActions?.resolveCliActionRequest?.(
       ctx,

@@ -144,6 +144,8 @@ export type RunMessageActionParams = {
   cfg: OpenClawConfig;
   action: ChannelMessageActionName;
   params: Record<string, unknown>;
+  /** @internal Identifies model-authored message-tool calls for channel-scoped repair. */
+  actionOrigin?: "message-tool";
   defaultAccountId?: string;
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
@@ -1188,7 +1190,7 @@ async function buildSendPayloadParts(params: {
     Boolean(mediaHint) || mediaUrlHints.length > 0 || attachmentMediaHints.length > 0;
   const hasPresentation = hasMessagePresentationBlocks(actionParams.presentation);
   const hasInteractive = hasLegacyInteractiveReplyBlocks(actionParams.interactive);
-  let location = normalizeOutboundLocation(actionParams.location);
+  const location = normalizeOutboundLocation(actionParams.location);
   const caption = readStringParam(actionParams, "caption", { allowEmpty: true }) ?? "";
   let message =
     readStringParam(actionParams, "message", {
@@ -1249,12 +1251,7 @@ async function buildSendPayloadParts(params: {
     location &&
     (message.trim() || mergedMediaUrls.length > 0 || hasPresentation || hasInteractive)
   ) {
-    // Location is a standalone send mode. Some tool-call generators populate
-    // optional structured arguments even when the user asked for a normal
-    // text/media send. Prefer the explicit reply payload instead of turning a
-    // harmless extra location object into a total delivery failure.
-    delete actionParams.location;
-    location = undefined;
+    throw new Error("Location sends cannot be combined with message text or media.");
   }
 
   if (params.channel && params.target) {
@@ -1844,16 +1841,16 @@ export async function runMessageAction(
   parseJsonMessageParam(params, "delivery");
   parseInteractiveParam(params);
 
-  const action = input.action;
+  const requestedAction = input.action;
   enforceMessageActionAllowlist({
     cfg,
     agentId: resolvedAgentId,
-    action,
+    action: requestedAction,
   });
-  if (action === "broadcast") {
+  if (requestedAction === "broadcast") {
     return handleBroadcastAction(input, params);
   }
-  if (action === "send" && hasPollCreationParams(params)) {
+  if (requestedAction === "send" && hasPollCreationParams(params)) {
     throw new Error('Poll fields require action "poll"; use action "poll" instead of "send".');
   }
   if (await shouldUseInternalSourceReplySink(input, params)) {
@@ -1862,11 +1859,20 @@ export async function runMessageAction(
   applyImplicitSourceReplySendPolicy(input, params);
   // Missing targets must fail before channel discovery, which can bootstrap or
   // probe configured plugins. Non-standard params may still be owner aliases.
-  if (actionRequiresTarget(action) && !hasPotentialActionTargetInput(input, params)) {
-    throw new Error(`Action ${action} requires a target.`);
+  if (actionRequiresTarget(requestedAction) && !hasPotentialActionTargetInput(input, params)) {
+    throw new Error(`Action ${requestedAction} requires a target.`);
   }
-  const channel = await resolveChannel(cfg, params, input.toolContext, action);
+  const channel = await resolveChannel(cfg, params, input.toolContext, requestedAction);
   params.channel = channel;
+  const normalizedRequest = getChannelPlugin(channel)?.actions?.normalizeMessageActionRequest?.({
+    action: requestedAction,
+    args: params,
+    origin: input.actionOrigin ?? "direct",
+  });
+  const action = normalizedRequest?.action ?? requestedAction;
+  if (normalizedRequest) {
+    params = { ...normalizedRequest.args, channel };
+  }
   const channelPlugin = resolveOutboundChannelPlugin({ channel, cfg });
   const pluginOwnedAction = action !== "send" && action !== "poll";
   if (

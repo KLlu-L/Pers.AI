@@ -23,6 +23,7 @@ import {
 } from "./accounts.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import {
+  createTelegramLocationToolSchema,
   createTelegramPollExtraToolSchemas,
   createTelegramRichSendExtraToolSchemas,
 } from "./message-tool-schema.js";
@@ -49,6 +50,62 @@ const TELEGRAM_MESSAGE_ACTION_MAP = {
   "topic-create": "createForumTopic",
   "topic-edit": "editForumTopic",
 } as const satisfies Partial<Record<ChannelMessageActionName, string>>;
+
+const TELEGRAM_SEND_CONTENT_FIELDS = [
+  "message",
+  "text",
+  "content",
+  "SendMessage",
+  "caption",
+  "buffer",
+  "media",
+  "mediaUrl",
+  "mediaUrls",
+  "path",
+  "filePath",
+  "image",
+  "fileUrl",
+  "attachments",
+  "presentation",
+  "interactive",
+  "asVideoNote",
+] as const;
+
+function hasTelegramSendContent(args: Record<string, unknown>): boolean {
+  return TELEGRAM_SEND_CONTENT_FIELDS.some((field) => {
+    const value = args[field];
+    if (typeof value === "string") {
+      return Boolean(value.trim());
+    }
+    if (Array.isArray(value)) {
+      return value.length > 0;
+    }
+    return value != null && value !== false;
+  });
+}
+
+function normalizeTelegramMessageActionRequest(params: {
+  action: ChannelMessageActionName;
+  args: Record<string, unknown>;
+  origin: "message-tool" | "direct";
+}): { action: ChannelMessageActionName; args: Record<string, unknown> } {
+  if (params.action === "send-location") {
+    if (hasTelegramSendContent(params.args)) {
+      throw new Error("Telegram send-location cannot be combined with message text or media.");
+    }
+    return { action: "send", args: params.args };
+  }
+  if (
+    params.origin !== "message-tool" ||
+    params.action !== "send" ||
+    !Object.hasOwn(params.args, "location") ||
+    !hasTelegramSendContent(params.args)
+  ) {
+    return { action: params.action, args: params.args };
+  }
+  const { location: _ignoredActionScopedLocation, ...args } = params.args;
+  return { action: "send", args };
+}
 
 const TELEGRAM_TOOL_DELIVERY_ACTIONS = new Set([
   "createForumTopic",
@@ -171,6 +228,9 @@ function describeTelegramMessageTool({
     };
   }
   const actions = new Set<ChannelMessageActionName>(["send"]);
+  if (discovery.isEnabled("sendMessage")) {
+    actions.add("send-location");
+  }
   if (discovery.pollEnabled) {
     actions.add("poll");
   }
@@ -203,7 +263,13 @@ function describeTelegramMessageTool({
   if (discovery.isEnabled("sendMessage")) {
     schema.push({
       properties: createTelegramRichSendExtraToolSchemas(),
+      actions: ["send"],
       visibility: "all-configured",
+    });
+    schema.push({
+      properties: createTelegramLocationToolSchema(),
+      actions: ["send", "send-location"],
+      visibility: "current-channel",
     });
   }
   return {
@@ -216,6 +282,7 @@ function describeTelegramMessageTool({
 export const telegramMessageActions: ChannelMessageActionAdapter = {
   describeMessageTool: describeTelegramMessageTool,
   resolveExecutionMode: () => "gateway",
+  normalizeMessageActionRequest: normalizeTelegramMessageActionRequest,
   prepareSendPayload: prepareTelegramSendPayload,
   resolveCliActionRequest: ({ action, args }) => {
     if (action !== "thread-create") {

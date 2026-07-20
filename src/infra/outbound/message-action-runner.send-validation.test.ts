@@ -3,16 +3,72 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
-import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { runMessageAction } from "./message-action-runner.js";
 import {
+  directOutbound,
   forumTestPlugin,
+  runDryAction,
   runDrySend,
   workspaceConfig,
   workspaceTestPlugin,
 } from "./message-action-runner.test-helpers.js";
 
 const emptyConfig = {} as OpenClawConfig;
+const location = { latitude: 48.858844, longitude: 2.294351 };
+const normalizedSendPlugin = {
+  ...createChannelTestPluginBase({
+    id: "normalized-send",
+    label: "Normalized Send",
+    config: {
+      listAccountIds: () => ["default"],
+      resolveAccount: () => ({ enabled: true }),
+      isConfigured: () => true,
+    },
+  }),
+  outbound: directOutbound,
+  messaging: {
+    normalizeTarget: (raw: string) => raw.trim() || undefined,
+    targetResolver: {
+      looksLikeId: (raw: string) => Boolean(raw.trim()),
+      hint: "<chat_id>",
+    },
+  },
+  actions: {
+    describeMessageTool: () => ({ actions: ["send", "send-location"] as const }),
+    normalizeMessageActionRequest: ({
+      action,
+      args,
+      origin,
+    }: {
+      action: "send" | "send-location";
+      args: Record<string, unknown>;
+      origin: "message-tool" | "direct";
+    }) => {
+      if (action === "send-location") {
+        if (typeof args.message === "string" && args.message.trim()) {
+          throw new Error("Location sends cannot be combined with message text or media.");
+        }
+        return { action: "send" as const, args };
+      }
+      if (
+        origin === "message-tool" &&
+        Object.hasOwn(args, "location") &&
+        (typeof args.message === "string" || typeof args.buffer === "string")
+      ) {
+        const { location: _ignored, ...sendArgs } = args;
+        return { action: "send" as const, args: sendArgs };
+      }
+      return { action, args };
+    },
+  },
+};
+const normalizedSendConfig = {
+  channels: { "normalized-send": { enabled: true } },
+} as OpenClawConfig;
 
 describe("runMessageAction send validation", () => {
   beforeEach(() => {
@@ -27,6 +83,11 @@ describe("runMessageAction send validation", () => {
           pluginId: "forum",
           source: "test",
           plugin: forumTestPlugin,
+        },
+        {
+          pluginId: "normalized-send",
+          source: "test",
+          plugin: normalizedSendPlugin,
         },
       ]),
     );
@@ -106,23 +167,120 @@ describe("runMessageAction send validation", () => {
   it.each([
     { name: "text", extra: { message: "caption" } },
     { name: "media", extra: { mediaUrl: "https://example.com/photo.jpg" } },
-  ])("prefers $name when an optional location payload is also populated", async ({ extra }) => {
-    const result = await runDrySend({
-      cfg: workspaceConfig,
-      actionParams: {
-        channel: "workspace",
-        target: "channel:C99999999",
-        location: { latitude: 48.858844, longitude: 2.294351 },
-        ...extra,
+  ])(
+    "rejects location sends mixed with $name before cross-context decoration",
+    async ({ extra }) => {
+      await expect(
+        runDrySend({
+          cfg: workspaceConfig,
+          actionParams: {
+            channel: "workspace",
+            target: "channel:C99999999",
+            location: { latitude: 48.858844, longitude: 2.294351 },
+            ...extra,
+          },
+          toolContext: {
+            currentChannelId: "C12345678",
+            currentChannelProvider: "workspace",
+          },
+        }),
+      ).rejects.toThrow(/cannot be combined/i);
+    },
+  );
+
+  it("normalizes an explicit location action after authorizing the requested action", async () => {
+    const cfg = {
+      ...normalizedSendConfig,
+      agents: {
+        list: [
+          {
+            id: "sandbox",
+            tools: { message: { actions: { allow: ["send-location"] } } },
+          },
+        ],
       },
-      toolContext: {
-        currentChannelId: "C12345678",
-        currentChannelProvider: "workspace",
-      },
+    } as OpenClawConfig;
+
+    const result = await runDryAction({
+      cfg,
+      action: "send-location",
+      agentId: "sandbox",
+      actionParams: { channel: "normalized-send", target: "123", location },
     });
 
-    expect(result.kind).toBe("send");
-    expect(result.payload).not.toHaveProperty("location");
+    expect(result).toMatchObject({ kind: "send", action: "send" });
+  });
+
+  it("does not let a send-only allowlist authorize an explicit location action", async () => {
+    const cfg = {
+      ...normalizedSendConfig,
+      agents: {
+        list: [
+          {
+            id: "sandbox",
+            tools: { message: { actions: { allow: ["send"] } } },
+          },
+        ],
+      },
+    } as OpenClawConfig;
+
+    await expect(
+      runDryAction({
+        cfg,
+        action: "send-location",
+        agentId: "sandbox",
+        actionParams: { channel: "normalized-send", target: "123", location },
+      }),
+    ).rejects.toThrow('Message action "send-location" is disabled for this agent.');
+  });
+
+  it.each([
+    { name: "text", content: { message: "hello" } },
+    { name: "buffer media", content: { buffer: "aGVsbG8=", filename: "hello.txt" } },
+  ])("repairs incidental location for model-authored $name sends", async ({ content }) => {
+    const result = await runMessageAction({
+      cfg: normalizedSendConfig,
+      action: "send",
+      actionOrigin: "message-tool",
+      params: {
+        channel: "normalized-send",
+        target: "123",
+        ...content,
+        location,
+      },
+      dryRun: true,
+    });
+
+    expect(result).toMatchObject({ kind: "send", action: "send" });
+  });
+
+  it("preserves mixed-payload rejection for direct callers", async () => {
+    await expect(
+      runDrySend({
+        cfg: normalizedSendConfig,
+        actionParams: {
+          channel: "normalized-send",
+          target: "123",
+          message: "hello",
+          location,
+        },
+      }),
+    ).rejects.toThrow(/cannot be combined/i);
+  });
+
+  it("keeps explicit location actions fail-closed when mixed with content", async () => {
+    await expect(
+      runDryAction({
+        cfg: normalizedSendConfig,
+        action: "send-location",
+        actionParams: {
+          channel: "normalized-send",
+          target: "123",
+          message: "meet here",
+          location,
+        },
+      }),
+    ).rejects.toThrow(/cannot be combined/i);
   });
 
   it("uses the current internal UI source as the message-tool-only send sink", async () => {

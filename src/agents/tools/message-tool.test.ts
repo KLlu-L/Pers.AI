@@ -134,6 +134,7 @@ vi.mock("../../channels/plugins/bundled.js", async () => {
 });
 
 type RunMessageActionInput = {
+  actionOrigin?: "message-tool";
   agentId?: string;
   cfg?: unknown;
   conversationReadOrigin?: "delegated" | "direct-operator";
@@ -2038,6 +2039,7 @@ describe("message tool path passthrough", () => {
 
     expect(call?.params?.[field]).toBe(value);
     expect(call?.params?.media).toBeUndefined();
+    expect(call?.actionOrigin).toBe("message-tool");
   });
 });
 
