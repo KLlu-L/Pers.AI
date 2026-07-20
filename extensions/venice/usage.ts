@@ -1,6 +1,6 @@
+import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import type { ProviderUsageSnapshot } from "openclaw/plugin-sdk/provider-usage";
 import { buildUsageHttpErrorSnapshot } from "openclaw/plugin-sdk/provider-usage";
-import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 
 const VENICE_BALANCE_URL = "https://api.venice.ai/api/v1/billing/balance";
 const VENICE_USAGE_RESPONSE_MAX_BYTES = 1024 * 1024;
@@ -32,13 +32,14 @@ function objectRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 async function readPayload(response: Response, timeoutMs: number): Promise<VeniceBalanceResponse> {
-  const buffer = await readResponseWithLimit(response, VENICE_USAGE_RESPONSE_MAX_BYTES, {
-    chunkTimeoutMs: timeoutMs,
-    onOverflow: ({ maxBytes }) => new Error(`Venice usage response exceeds ${maxBytes} bytes`),
-    onIdleTimeout: ({ chunkTimeoutMs }) =>
-      new Error(`Venice usage response stalled for ${chunkTimeoutMs}ms`),
-  });
-  const data = objectRecord(JSON.parse(new TextDecoder().decode(buffer)));
+  const data = objectRecord(
+    await readProviderJsonResponse<unknown>(response, "Venice usage", {
+      maxBytes: VENICE_USAGE_RESPONSE_MAX_BYTES,
+      chunkTimeoutMs: timeoutMs,
+      onIdleTimeout: ({ chunkTimeoutMs }) =>
+        new Error(`Venice usage response stalled for ${chunkTimeoutMs}ms`),
+    }),
+  );
   if (!data) {
     throw new Error("Venice usage response is not an object");
   }
