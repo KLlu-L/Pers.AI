@@ -6,6 +6,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { computeBackoff, type BackoffPolicy } from "../infra/backoff.js";
+import { resolveAgentDir, resolveDefaultAgentId } from "./agent-scope.js";
 import {
   lookupCachedContextTokens,
   lookupCachedContextWindow,
@@ -48,9 +49,7 @@ const CONFIG_LOAD_RETRY_POLICY: BackoffPolicy = {
   factor: 2,
   jitter: 0,
 };
-const loadModelCatalogRuntime = () => import("./model-catalog.runtime.js");
-const loadStaticModelCatalogRuntime = () =>
-  import("./embedded-agent-runner/model.static-catalog.js");
+const loadPreparedModelCatalogRuntime = () => import("./prepared-model-catalog.js");
 
 export function applyDiscoveredContextWindows(params: {
   cache: Map<string, number>;
@@ -221,41 +220,38 @@ export function ensureContextWindowCacheLoaded(cfgOverride?: OpenClawConfig): Pr
         return;
       }
       try {
-        // Keep persisted discovery separate from bundled metadata so stale
-        // manifest limits cannot lower a verified provider-owned budget.
-        const [
-          { loadManifestModelCatalog, loadModelCatalog },
-          { loadBundledProviderStaticCatalogContextModels },
-        ] = await Promise.all([loadModelCatalogRuntime(), loadStaticModelCatalogRuntime()]);
-        const [modelsResult, manifestModelsResult, providerStaticModelsResult] =
-          await Promise.allSettled([
-            loadModelCatalog({ config: cfg, readOnly: true, readOnlyManifestMode: "exclude" }),
-            Promise.resolve().then(() =>
-              loadManifestModelCatalog({ config: cfg, env: process.env }),
-            ),
-            loadBundledProviderStaticCatalogContextModels({ cfg }),
-          ]);
+        const { loadPreparedModelCatalogOwnerSnapshot } = await loadPreparedModelCatalogRuntime();
+        const defaultAgentId = resolveDefaultAgentId(cfg);
+        const catalogResult = await loadPreparedModelCatalogOwnerSnapshot({
+          config: cfg,
+          agentId: defaultAgentId,
+          agentDir: resolveAgentDir(cfg, defaultAgentId),
+          readOnly: true,
+        }).then(
+          (value) => ({ status: "fulfilled" as const, value }),
+          (reason: unknown) => ({ status: "rejected" as const, reason }),
+        );
         if (CONTEXT_WINDOW_RUNTIME_STATE.generation !== generation) {
           return;
         }
-        const models = modelsResult.status === "fulfilled" ? modelsResult.value : [];
-        const manifestModels =
-          manifestModelsResult.status === "fulfilled" ? manifestModelsResult.value : [];
-        const providerStaticModels =
-          providerStaticModelsResult.status === "fulfilled" ? providerStaticModelsResult.value : [];
+        const catalog =
+          catalogResult.status === "fulfilled" ? catalogResult.value.modelCatalog : undefined;
         applyDiscoveredContextWindows({
           cache: stagedTokenCache,
-          models,
+          models: catalog?.discoveredEntries ?? catalog?.entries ?? [],
         });
-        // Bundled metadata is an offline fallback. It must not lower verified
-        // provider discovery for the same model when both sources are present.
+        // The final catalog includes manifest/config overlays, while staticEntries
+        // contains bundled provider fallbacks. Both may fill missing aliases and
+        // models, but neither may lower provider-discovered limits captured from
+        // this same prepared lifecycle generation.
         applyDiscoveredContextWindows({
           cache: stagedTokenCache,
-          models: [...manifestModels, ...providerStaticModels],
+          models: [...(catalog?.entries ?? []), ...(catalog?.staticEntries ?? [])],
           mode: "fallback",
         });
       } catch {
-        // If model discovery fails, continue with config overrides only.
+        // Static and discovered rows belong to one atomic generation. If its owner fails, keep
+        // config overrides only instead of mixing in independently rediscovered static metadata.
       }
 
       if (CONTEXT_WINDOW_RUNTIME_STATE.generation !== generation) {
