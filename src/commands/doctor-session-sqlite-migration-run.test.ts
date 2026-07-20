@@ -2,8 +2,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createSessionSqliteMigrationFailureIssue } from "./doctor-session-sqlite-migration-run.js";
-import type { SessionSqliteMigrationManifest } from "./doctor-session-sqlite-migration-run.js";
+import {
+  createSessionSqliteMigrationFailureIssue,
+  type ActiveSessionSqliteMigrationRun,
+} from "./doctor-session-sqlite-migration-run.js";
+
+// Derive the manifest type from the exported active-run shape instead of
+// importing SessionSqliteMigrationManifest directly, so the production module
+// does not need to export a type whose only external consumer is this test
+// (which would trip the repository unused-export audit). This mirrors the
+// pattern used in doctor-session-sqlite.test.ts.
+type SessionSqliteMigrationManifest = ActiveSessionSqliteMigrationRun["manifest"];
 
 // A surrogate pair spans two UTF-16 code units; a lone half is malformed.
 // Detecting any lone surrogate in the rendered body proves a bad truncation.
