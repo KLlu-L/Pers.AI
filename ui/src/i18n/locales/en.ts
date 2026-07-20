@@ -2612,6 +2612,10 @@ export const en: TranslationMap = {
       reject: "Reject",
       rejected: "Access rejected",
       rejectedDetail: "This widget stays inactive until it is removed or replaced.",
+      appLoading: "Restoring app…",
+      appStaleTitle: "This pinned app is stale",
+      appStaleDetail: "Its server, resource, or originating transcript is no longer available.",
+      retry: "Retry",
       frameResolverMissing: "Widget content is unavailable.",
       frameAuthorizationFailed: "Widget authorization failed after repeated refresh attempts.",
       errorTitle: "This widget could not load",
@@ -3607,6 +3611,7 @@ export const en: TranslationMap = {
   },
   chat: {
     disconnected: "Disconnected from gateway.",
+    waitingForApproval: "Waiting for approval…",
     archivedSessionDisabled: "Restore this thread to send messages.",
     loadOlder: "Load older",
     sessionHeader: {
