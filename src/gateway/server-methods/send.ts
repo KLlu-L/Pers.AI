@@ -18,7 +18,10 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { sendDurableMessageBatch } from "../../channels/message/runtime.js";
 import type { ConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
-import type { ChannelThreadingToolContext } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelMessageActionName,
+  ChannelThreadingToolContext,
+} from "../../channels/plugins/types.public.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import { createOutboundSendDeps } from "../../cli/deps.js";
 import {
@@ -541,12 +544,22 @@ export const sendHandlers: GatewayRequestHandlers = {
           normalizeOptionalString(request.agentId) ??
           (sessionKey ? resolveSessionAgentId({ sessionKey, config: cfg }) : undefined);
         const accountId = normalizeOptionalString(request.accountId) ?? undefined;
-        if (request.action === "send") {
+        const requestedAction = request.action as ChannelMessageActionName;
+        const normalizedRequest = plugin.actions.normalizeMessageActionRequest?.({
+          action: requestedAction,
+          args: request.params,
+          origin: client?.internal?.agentRuntimeIdentity?.messageActionContext
+            ? "message-tool"
+            : "direct",
+        });
+        const action = normalizedRequest?.action ?? requestedAction;
+        const actionParams = normalizedRequest?.args ?? request.params;
+        if (action === "send") {
           await hydrateAttachmentParamsForAction({
             cfg,
             channel,
             accountId,
-            args: request.params,
+            args: actionParams,
             action: "send",
             mediaPolicy: resolveAttachmentMediaPolicy({
               mediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, agentId),
@@ -554,9 +567,9 @@ export const sendHandlers: GatewayRequestHandlers = {
           });
         }
         const sourceReplyMirror = {
-          action: request.action,
+          action,
           channel,
-          actionParams: request.params,
+          actionParams,
           cfg,
           accountId,
           currentAccountId: trustedContext.requesterAccountId,
@@ -577,9 +590,9 @@ export const sendHandlers: GatewayRequestHandlers = {
         const gatewayClientScopes = client?.connect?.scopes ?? [];
         const handled = await dispatchChannelMessageAction({
           channel,
-          action: request.action as never,
+          action,
           cfg,
-          params: request.params,
+          params: actionParams,
           accountId,
           requesterAccountId: trustedContext.requesterAccountId,
           requesterSenderId: trustedContext.requesterSenderId,
@@ -600,7 +613,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           await cancelTerminalSourceReplyDelivery(terminalDeliveryReceipt);
           const error = errorShape(
             ErrorCodes.INVALID_REQUEST,
-            `Message action ${request.action} not supported for channel ${channel}.`,
+            `Message action ${action} not supported for channel ${channel}.`,
           );
           cacheGatewayDedupeFailure({ context, dedupeKey, error });
           return { ok: false, error, meta: { channel } };

@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { telegramActionRuntime } from "../../../extensions/telegram/src/action-runtime.js";
+import { telegramMessageActions } from "../../../extensions/telegram/src/channel-actions.js";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
@@ -2005,6 +2007,136 @@ describe("gateway send mirroring", () => {
     );
   });
 
+  it.each([
+    {
+      name: "explicit location",
+      requestAction: "send-location",
+      requestParams: { to: "123", location: { latitude: 48.858844, longitude: 2.294351 } },
+      expectedParams: { to: "123", location: { latitude: 48.858844, longitude: 2.294351 } },
+    },
+    {
+      name: "incidental model location",
+      requestAction: "send",
+      requestParams: {
+        to: "123",
+        message: "hello",
+        location: { latitude: 48.858844, longitude: 2.294351 },
+      },
+      expectedParams: { to: "123", message: "hello" },
+    },
+  ])(
+    "normalizes Telegram $name before gateway dispatch",
+    async ({ requestAction, requestParams, expectedParams }) => {
+      mocks.getChannelPlugin.mockReturnValue({
+        actions: { handleAction: true, ...telegramMessageActions },
+      });
+      mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
+      const sessionKey = "agent:main:telegram:direct:123";
+
+      const { respond } = await runMessageActionRequest({
+        channel: "telegram",
+        action: requestAction,
+        params: requestParams,
+        sessionKey,
+        agentId: "main",
+        idempotencyKey: `idem-telegram-${requestAction}`,
+      });
+
+      expect(firstRespondCall(respond)[0]).toBe(true);
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "telegram",
+          action: "send",
+          params: expectedParams,
+        }),
+      );
+    },
+  );
+
+  it("delivers the image alias through a direct gateway Telegram send", async () => {
+    const envSnapshot = captureEnv(["TELEGRAM_BOT_TOKEN"]);
+    setTestEnvValue("TELEGRAM_BOT_TOKEN", "test-token");
+    const sendBatch = vi
+      .spyOn(telegramActionRuntime, "sendDurableMessageBatch")
+      .mockResolvedValueOnce({
+        status: "sent",
+        results: [{ channel: "telegram", messageId: "tg-image-1", chatId: "123" }],
+        receipt: {
+          primaryPlatformMessageId: "tg-image-1",
+          platformMessageIds: ["tg-image-1"],
+          parts: [{ platformMessageId: "tg-image-1", kind: "media", index: 0 }],
+          sentAt: Date.now(),
+        },
+      });
+    mocks.getChannelPlugin.mockReturnValue({ actions: telegramMessageActions });
+    mocks.dispatchChannelMessageAction.mockImplementationOnce(async (ctx) =>
+      telegramMessageActions.handleAction?.(ctx as never),
+    );
+
+    try {
+      const { respond } = await runMessageActionRequest(
+        {
+          channel: "telegram",
+          action: "send",
+          params: { to: "123", image: "https://example.test/photo.png" },
+          idempotencyKey: "idem-telegram-direct-image-alias",
+        },
+        directCliClient(),
+      );
+
+      expect(firstRespondCall(respond)[0]).toBe(true);
+      expect(sendBatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "telegram",
+          to: "123",
+          payloads: [expect.objectContaining({ mediaUrls: ["https://example.test/photo.png"] })],
+        }),
+      );
+    } finally {
+      sendBatch.mockRestore();
+      envSnapshot.restore();
+    }
+  });
+
+  it("keeps direct gateway Telegram sends strict instead of applying model repair", async () => {
+    mocks.getChannelPlugin.mockReturnValue({
+      actions: { handleAction: true, ...telegramMessageActions },
+    });
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
+    const mixedParams = {
+      to: "123",
+      message: "hello",
+      location: { latitude: 48.858844, longitude: 2.294351 },
+    };
+
+    await runMessageActionRequest(
+      {
+        channel: "telegram",
+        action: "send",
+        params: mixedParams,
+        idempotencyKey: "idem-telegram-direct-mixed",
+      },
+      directCliClient(),
+    );
+
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "send", params: mixedParams }),
+    );
+
+    const { respond } = await runMessageActionRequest(
+      {
+        channel: "telegram",
+        action: "send-location",
+        params: mixedParams,
+        idempotencyKey: "idem-telegram-direct-explicit-mixed",
+      },
+      directCliClient(),
+    );
+    expect(firstRespondCall(respond)[0]).toBe(false);
+    expect(firstRespondCall(respond)[2]?.message).toMatch(/cannot be combined/i);
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(1);
+  });
+
   it("strips current-turn context from unauthenticated message action callers", async () => {
     mocks.getChannelPlugin.mockReturnValue({
       actions: {
@@ -2278,6 +2410,103 @@ describe("gateway send mirroring", () => {
         mocks.completeRestartRecoveryTerminalDelivery.mock.invocationCallOrder[0],
         "expected terminal completion order",
       ),
+    );
+  });
+
+  it("finalizes and mirrors an explicit Telegram location source reply", async () => {
+    const telegramPlugin: ChannelPlugin = {
+      id: "telegram",
+      meta: {
+        id: "telegram",
+        label: "Telegram",
+        selectionLabel: "Telegram",
+        docsPath: "/channels/telegram",
+        blurb: "Telegram source location mirror test plugin.",
+      },
+      capabilities: { chatTypes: ["direct"] },
+      config: {
+        listAccountIds: () => ["default"],
+        resolveAccount: () => ({ enabled: true }),
+        isConfigured: () => true,
+      },
+      actions: telegramMessageActions,
+      threading: {
+        resolveCurrentChannelId: ({ to, threadId }) =>
+          threadId == null ? to : `${to}:topic:${threadId}`,
+      },
+    };
+    mocks.getChannelPlugin.mockReturnValue(telegramPlugin);
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      "send-test-source-location-mirror",
+    );
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
+      jsonResult({ ok: true, messageId: "tg-location-1" }),
+    );
+    const sessionKey = "agent:main:telegram:direct:chat-123";
+    const location = { latitude: 48.858844, longitude: 2.294351 };
+
+    const { respond } = await runMessageActionRequest(
+      {
+        channel: "telegram",
+        action: "send-location",
+        params: { to: "chat-123", location },
+        sessionKey,
+        sessionId: "session-location",
+        agentId: "main",
+        idempotencyKey: "idem-source-location-action",
+      },
+      {
+        internal: {
+          agentRuntimeIdentity: {
+            kind: "agentRuntime",
+            agentId: "main",
+            sessionKey,
+            messageActionContext: {
+              expiresAtMs: Date.now() + 60_000,
+              sessionId: "session-location",
+              sourceReplyFinal: true,
+              sourceReplyToolCallId: "message-location-call-1",
+              toolContext: {
+                currentChannelProvider: "telegram",
+                currentChannelId: "chat-123",
+                currentSourceTurnId: "channel-user:v1:telegram-location-message-1",
+              },
+            },
+          },
+        },
+      },
+    );
+
+    expect(firstRespondCall(respond)[0]).toBe(true);
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "send", params: { to: "chat-123", location } }),
+    );
+    expect(mocks.beginRestartRecoveryTerminalDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "session-location",
+        sourceTurnId: "channel-user:v1:telegram-location-message-1",
+        toolCallId: "message-location-call-1",
+      }),
+    );
+    expect(mocks.completeRestartRecoveryTerminalDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "session-location",
+        sourceTurnId: "channel-user:v1:telegram-location-message-1",
+        toolCallId: "message-location-call-1",
+      }),
+    );
+    expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey,
+        text: "📍 48.858844, 2.294351",
+        idempotencyKey:
+          "idem-source-location-action:terminal-receipt:channel-user:v1:telegram-location-message-1",
+        deliveryMirror: expect.objectContaining({
+          final: true,
+          toolCallId: "message-location-call-1",
+        }),
+      }),
     );
   });
 

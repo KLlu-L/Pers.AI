@@ -126,7 +126,6 @@ describe("telegram actions contract", () => {
       "all-configured",
     );
     expect(contributions.find((entry) => entry.properties.location)?.actions).toEqual([
-      "send",
       "send-location",
     ]);
     expect(contributions.find((entry) => entry.properties.location)?.visibility).toBe(
@@ -166,6 +165,39 @@ describe("telegram actions contract", () => {
       action: "send",
       args: { location },
     });
+    for (const emptyPlaceholder of [
+      { presentation: {} },
+      { interactive: {} },
+      { attachments: [{}] },
+      { mediaUrls: [] },
+    ]) {
+      expect(
+        normalize?.({
+          action: "send",
+          args: { ...emptyPlaceholder, location },
+          origin: "message-tool",
+        }),
+      ).toEqual({ action: "send", args: { ...emptyPlaceholder, location } });
+    }
+    for (const attachment of [
+      { filePath: "/tmp/photo.png" },
+      { mediaUrl: "https://example.test/photo.png" },
+    ]) {
+      expect(
+        normalize?.({
+          action: "send",
+          args: { attachments: [attachment], location },
+          origin: "message-tool",
+        }),
+      ).toEqual({ action: "send", args: { attachments: [attachment] } });
+      expect(() =>
+        normalize?.({
+          action: "send-location",
+          args: { attachments: [attachment], location },
+          origin: "message-tool",
+        }),
+      ).toThrow(/cannot be combined/i);
+    }
     expect(
       normalize?.({ action: "send-location", args: { location }, origin: "message-tool" }),
     ).toEqual({

@@ -12,6 +12,10 @@ import type {
   ChannelMessageToolSchemaContribution,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { TelegramActionConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  hasLegacyInteractiveReplyBlocks,
+  hasMessagePresentationBlocks,
+} from "openclaw/plugin-sdk/interactive-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
@@ -65,23 +69,50 @@ const TELEGRAM_SEND_CONTENT_FIELDS = [
   "filePath",
   "image",
   "fileUrl",
-  "attachments",
-  "presentation",
-  "interactive",
   "asVideoNote",
 ] as const;
 
+const TELEGRAM_ATTACHMENT_MEDIA_FIELDS = [
+  "media",
+  "mediaUrl",
+  "path",
+  "filePath",
+  "fileUrl",
+  "url",
+] as const;
+
+function hasTelegramAttachmentMedia(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.some((attachment) => {
+      if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) {
+        return false;
+      }
+      const record = attachment as Record<string, unknown>;
+      return TELEGRAM_ATTACHMENT_MEDIA_FIELDS.some((field) => {
+        const media = record[field];
+        return typeof media === "string" && Boolean(media.trim());
+      });
+    })
+  );
+}
+
 function hasTelegramSendContent(args: Record<string, unknown>): boolean {
-  return TELEGRAM_SEND_CONTENT_FIELDS.some((field) => {
-    const value = args[field];
-    if (typeof value === "string") {
-      return Boolean(value.trim());
-    }
-    if (Array.isArray(value)) {
-      return value.length > 0;
-    }
-    return value != null && value !== false;
-  });
+  return (
+    TELEGRAM_SEND_CONTENT_FIELDS.some((field) => {
+      const value = args[field];
+      if (typeof value === "string") {
+        return Boolean(value.trim());
+      }
+      if (Array.isArray(value)) {
+        return value.some((entry) => typeof entry === "string" && Boolean(entry.trim()));
+      }
+      return value != null && value !== false;
+    }) ||
+    hasTelegramAttachmentMedia(args.attachments) ||
+    hasMessagePresentationBlocks(args.presentation) ||
+    hasLegacyInteractiveReplyBlocks(args.interactive)
+  );
 }
 
 function normalizeTelegramMessageActionRequest(params: {
@@ -268,7 +299,7 @@ function describeTelegramMessageTool({
     });
     schema.push({
       properties: createTelegramLocationToolSchema(),
-      actions: ["send", "send-location"],
+      actions: ["send-location"],
       visibility: "current-channel",
     });
   }

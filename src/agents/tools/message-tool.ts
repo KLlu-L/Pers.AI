@@ -72,6 +72,7 @@ import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reas
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { listAllChannelSupportedActions, listChannelSupportedActions } from "../channel-tools.js";
+import { isMessageToolSendActionName } from "../embedded-agent-messaging.js";
 import { stripInternalRuntimeContext } from "../internal-runtime-context.js";
 import {
   channelTargetSchema,
@@ -1682,7 +1683,7 @@ export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
         ? { ...params, idempotencyKey: actionIdempotencyKey }
         : params;
       const hasExactSourceTurn =
-        action === "send" &&
+        isMessageToolSendActionName(action) &&
         sourceReplySinkDeliveryMode === "message_tool_only" &&
         normalizeOptionalString(trustedTurnContext?.toolContext?.currentSourceTurnId) !== undefined;
       let result: MessageActionRunResult;
