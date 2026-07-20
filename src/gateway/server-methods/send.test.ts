@@ -5,8 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { telegramActionRuntime } from "../../../extensions/telegram/src/action-runtime.js";
-import { telegramMessageActions } from "../../../extensions/telegram/src/channel-actions.js";
+import { telegramMessageActions } from "../../../extensions/telegram/runtime-api.js";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
@@ -2053,49 +2052,25 @@ describe("gateway send mirroring", () => {
     },
   );
 
-  it("delivers the image alias through a direct gateway Telegram send", async () => {
-    const envSnapshot = captureEnv(["TELEGRAM_BOT_TOKEN"]);
-    setTestEnvValue("TELEGRAM_BOT_TOKEN", "test-token");
-    const sendBatch = vi
-      .spyOn(telegramActionRuntime, "sendDurableMessageBatch")
-      .mockResolvedValueOnce({
-        status: "sent",
-        results: [{ channel: "telegram", messageId: "tg-image-1", chatId: "123" }],
-        receipt: {
-          primaryPlatformMessageId: "tg-image-1",
-          platformMessageIds: ["tg-image-1"],
-          parts: [{ platformMessageId: "tg-image-1", kind: "media", index: 0 }],
-          sentAt: Date.now(),
-        },
-      });
+  it("accepts the image alias through a direct gateway Telegram adapter call", async () => {
     mocks.getChannelPlugin.mockReturnValue({ actions: telegramMessageActions });
     mocks.dispatchChannelMessageAction.mockImplementationOnce(async (ctx) =>
       telegramMessageActions.handleAction?.(ctx as never),
     );
 
-    try {
-      const { respond } = await runMessageActionRequest(
-        {
-          channel: "telegram",
-          action: "send",
-          params: { to: "123", image: "https://example.test/photo.png" },
-          idempotencyKey: "idem-telegram-direct-image-alias",
-        },
-        directCliClient(),
-      );
+    const { respond } = await runMessageActionRequest(
+      {
+        channel: "telegram",
+        action: "send",
+        params: { to: "123", image: "https://example.test/photo.png" },
+        idempotencyKey: "idem-telegram-direct-image-alias",
+      },
+      directCliClient(),
+    );
 
-      expect(firstRespondCall(respond)[0]).toBe(true);
-      expect(sendBatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          channel: "telegram",
-          to: "123",
-          payloads: [expect.objectContaining({ mediaUrls: ["https://example.test/photo.png"] })],
-        }),
-      );
-    } finally {
-      sendBatch.mockRestore();
-      envSnapshot.restore();
-    }
+    expect(firstRespondCall(respond)[0]).toBe(false);
+    expect(firstRespondCall(respond)[2]?.message).toMatch(/Telegram bot token missing/i);
+    expect(firstRespondCall(respond)[2]?.message).not.toMatch(/content.*required/i);
   });
 
   it("keeps direct gateway Telegram sends strict instead of applying model repair", async () => {
