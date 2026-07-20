@@ -68,6 +68,8 @@ export type ActiveSessionSqliteMigrationRun = {
 
 const SESSION_SQLITE_MIGRATION_RUNS_DIR = "session-sqlite-migration-runs";
 const COMPLETED_MIGRATION_RUN_RETENTION = 50;
+const FAILURE_REPORT_PREAMBLE =
+  "OpenClaw doctor generated this sanitized report from a local session SQLite migration recovery.";
 const AbsolutePathSchema = z
   .string()
   .min(1)
@@ -456,14 +458,7 @@ export function createSessionSqliteMigrationFailureIssue(
     })),
     version: VERSION,
   });
-  const body = truncateUtf16Safe(
-    [
-      "OpenClaw doctor generated this sanitized report from a local session SQLite migration recovery.",
-      "",
-      reportBody,
-    ].join("\n"),
-    20_000,
-  );
+  const body = truncateUtf16Safe(`${FAILURE_REPORT_PREAMBLE}\n\n${reportBody}`, 20_000);
   return {
     body,
     ...(bodyPath ? { bodyPath } : {}),
