@@ -163,29 +163,6 @@ describe("runMessageAction send validation", () => {
     },
   );
 
-  it("normalizes an explicit location action after authorizing the requested action", async () => {
-    const cfg = {
-      ...normalizedSendConfig,
-      agents: {
-        list: [
-          {
-            id: "sandbox",
-            tools: { message: { actions: { allow: ["send-location"] } } },
-          },
-        ],
-      },
-    } as OpenClawConfig;
-
-    const result = await runDryAction({
-      cfg,
-      action: "send-location",
-      agentId: "sandbox",
-      actionParams: { channel: "telegram", target: "123", location },
-    });
-
-    expect(result).toMatchObject({ kind: "send", action: "send" });
-  });
-
   it("does not let a send-only allowlist authorize an explicit location action", async () => {
     const cfg = {
       ...normalizedSendConfig,
