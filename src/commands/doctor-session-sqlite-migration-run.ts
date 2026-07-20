@@ -40,7 +40,7 @@ type SessionSqliteMigrationTargetManifest = SessionSqliteMigrationTargetInput & 
   validationBeforeArchive: "not_run" | "passed" | "failed";
 };
 
-type SessionSqliteMigrationManifest = {
+export type SessionSqliteMigrationManifest = {
   completedAt?: string;
   failedAt?: string;
   failureReports?: {
