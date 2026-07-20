@@ -190,7 +190,7 @@ function clearRouteBoundCatalogMetadata(entry: ModelCatalogEntry): ModelCatalogE
 function overlayCatalogMetadata(
   base: ModelCatalogEntry,
   overlay: ModelCatalogEntry,
-  options?: { preserveBaseName?: boolean },
+  options?: { preserveBaseName?: boolean; preserveBaseContext?: boolean },
 ): ModelCatalogEntry {
   // Catalog rows with one logical provider/id may describe different physical
   // routes. Capabilities are atomic with their route; never carry them across
@@ -203,8 +203,12 @@ function overlayCatalogMetadata(
     ...(routeChanged && !options?.preserveBaseName ? { name: overlay.name } : {}),
     ...(overlay.api !== undefined ? { api: overlay.api } : {}),
     ...(overlay.baseUrl !== undefined ? { baseUrl: overlay.baseUrl } : {}),
-    ...(overlay.contextWindow !== undefined ? { contextWindow: overlay.contextWindow } : {}),
-    ...(overlay.contextTokens !== undefined ? { contextTokens: overlay.contextTokens } : {}),
+    ...(!options?.preserveBaseContext && overlay.contextWindow !== undefined
+      ? { contextWindow: overlay.contextWindow }
+      : {}),
+    ...(!options?.preserveBaseContext && overlay.contextTokens !== undefined
+      ? { contextTokens: overlay.contextTokens }
+      : {}),
     ...(overlay.reasoning !== undefined ? { reasoning: overlay.reasoning } : {}),
     ...(overlay.input !== undefined ? { input: overlay.input } : {}),
     ...(params ? { params } : {}),
@@ -226,7 +230,7 @@ function normalizeCatalogEntryContract(entry: ModelCatalogEntry): ModelCatalogEn
 function mergeCatalogEntries(
   models: ModelCatalogEntry[],
   entries: ModelCatalogEntry[],
-  options?: { preserveBaseName?: boolean },
+  options?: { preserveBaseName?: boolean; preserveBaseContext?: boolean },
 ): void {
   const indexByKey = new Map(
     models.map((entry, index) => [catalogEntryDedupeKey(entry.provider, entry.id), index]),
@@ -516,7 +520,13 @@ export async function buildPreparedModelCatalogSnapshot(
         }
         mergeCatalogRouteVariants(routeVariants, normalizedSupplemental);
         mergeCatalogEntries(models, normalizedSupplemental);
-        mergeCatalogEntries(discoveredEntries, normalizedSupplemental);
+        // Provider hooks may add genuinely live rows, but some compatibility
+        // hooks clone their already manifest/config-overlaid input. Preserve
+        // registry-owned context metadata when the same provider/model exists,
+        // while still accepting new hook-discovered models.
+        mergeCatalogEntries(discoveredEntries, normalizedSupplemental, {
+          preserveBaseContext: true,
+        });
       }
     }
     logStage("plugin-models-merged", `entries=${models.length}`);

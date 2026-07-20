@@ -217,6 +217,58 @@ describe("prepared model catalog builder", () => {
     );
   });
 
+  it("does not let hook-cloned overlays replace registry-discovered context", async () => {
+    mocks.augmentModelCatalogWithProviderPlugins.mockImplementationOnce(async ({ context }) => {
+      const entry = context.entries.find(
+        (candidate) => candidate.provider === "custom" && candidate.id === "demo",
+      );
+      return entry ? [structuredClone(entry)] : [];
+    });
+
+    const snapshot = await buildPreparedModelCatalogSnapshot({
+      agentDir: "/tmp/model-catalog-test",
+      authCredentials: {},
+      config: {
+        plugins: { enabled: false },
+        models: {
+          providers: {
+            custom: {
+              baseUrl: "https://example.test/v1",
+              api: "openai-completions",
+              models: [
+                {
+                  id: "demo",
+                  name: "Configured demo",
+                  contextWindow: 32_000,
+                  maxTokens: 4_096,
+                  reasoning: false,
+                  input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                },
+              ],
+            },
+          },
+        },
+      },
+      metadataSnapshot,
+      modelRegistry: registry([
+        {
+          provider: "custom",
+          id: "demo",
+          name: "Discovered demo",
+          contextWindow: 900_000,
+        },
+      ]),
+    });
+
+    expect(snapshot.entries).toContainEqual(
+      expect.objectContaining({ provider: "custom", id: "demo", contextWindow: 32_000 }),
+    );
+    expect(snapshot.discoveredEntries).toContainEqual(
+      expect.objectContaining({ provider: "custom", id: "demo", contextWindow: 900_000 }),
+    );
+  });
+
   it("keeps provider-hook discovery separate from manifest overlays", async () => {
     mocks.augmentModelCatalogWithProviderPlugins.mockResolvedValueOnce([
       {
