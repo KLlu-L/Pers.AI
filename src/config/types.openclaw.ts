@@ -195,7 +195,7 @@ export type OpenClawConfig = {
       chatShowThinking?: boolean;
       /** Show tool call cards in chat. */
       chatShowToolCalls?: boolean;
-      /** Keep model commentary visible in the transcript after a run. */
+      /** Keep model commentary in Control UI transcripts after a run. */
       chatPersistCommentary?: boolean;
       /** Chat send shortcut: Enter sends, or modifier+Enter sends. */
       chatSendShortcut?: "enter" | "modifier-enter";
@@ -310,6 +310,8 @@ export type LegacyConfigIssue = {
 export type ConfigFileSnapshot = {
   /** Config file path that was read. */
   path: string;
+  /** Lexical and canonical file paths reached while resolving $include directives. */
+  includedPaths?: string[];
   /** Whether the config file exists on disk. */
   exists: boolean;
   /** Raw file contents before parsing; null when missing. */
