@@ -86,19 +86,6 @@ let sendHandlers: typeof import("./send.js").sendHandlers;
 const telegramGatewayTestActions: ChannelMessageActionAdapter = {
   describeMessageTool: () => ({ actions: ["send", "send-location"] }),
   handleAction: async () => jsonResult({ ok: true }),
-  normalizeMessageActionRequest: ({ action, args, origin }) => {
-    if (action === "send-location") {
-      if (typeof args.message === "string" && args.message.trim()) {
-        throw new Error("Telegram send-location cannot be combined with message text or media.");
-      }
-      return { action: "send", args };
-    }
-    if (origin === "message-tool" && action === "send" && typeof args.message === "string") {
-      const { location: _incidentalLocation, ...normalizedArgs } = args;
-      return { action, args: normalizedArgs };
-    }
-    return { action, args };
-  },
 };
 
 function resolveAgentIdFromSessionKeyForTests(params: { sessionKey?: string }): string {

@@ -53,6 +53,7 @@ import {
 } from "../../infra/outbound/source-reply-mirror.js";
 import { maybeResolveIdLikeTarget } from "../../infra/outbound/target-resolver.js";
 import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
+import { normalizeTelegramMessageActionRequest } from "../../infra/outbound/telegram-message-action-normalization.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
 import { normalizePollInput } from "../../polls.js";
@@ -545,15 +546,16 @@ export const sendHandlers: GatewayRequestHandlers = {
           (sessionKey ? resolveSessionAgentId({ sessionKey, config: cfg }) : undefined);
         const accountId = normalizeOptionalString(request.accountId) ?? undefined;
         const requestedAction = request.action as ChannelMessageActionName;
-        const normalizedRequest = plugin.actions.normalizeMessageActionRequest?.({
+        const normalizedRequest = normalizeTelegramMessageActionRequest({
+          channel,
           action: requestedAction,
           args: request.params,
           origin: client?.internal?.agentRuntimeIdentity?.messageActionContext
             ? "message-tool"
             : "direct",
         });
-        const action = normalizedRequest?.action ?? requestedAction;
-        const actionParams = normalizedRequest?.args ?? request.params;
+        const action = normalizedRequest.action;
+        const actionParams = normalizedRequest.args;
         if (action === "send") {
           await hydrateAttachmentParamsForAction({
             cfg,

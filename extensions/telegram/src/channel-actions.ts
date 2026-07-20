@@ -12,10 +12,6 @@ import type {
   ChannelMessageToolSchemaContribution,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { TelegramActionConfig } from "openclaw/plugin-sdk/config-contracts";
-import {
-  hasLegacyInteractiveReplyBlocks,
-  hasMessagePresentationBlocks,
-} from "openclaw/plugin-sdk/interactive-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
@@ -54,89 +50,6 @@ const TELEGRAM_MESSAGE_ACTION_MAP = {
   "topic-create": "createForumTopic",
   "topic-edit": "editForumTopic",
 } as const satisfies Partial<Record<ChannelMessageActionName, string>>;
-
-const TELEGRAM_SEND_CONTENT_FIELDS = [
-  "message",
-  "text",
-  "content",
-  "SendMessage",
-  "caption",
-  "buffer",
-  "media",
-  "mediaUrl",
-  "mediaUrls",
-  "path",
-  "filePath",
-  "image",
-  "fileUrl",
-  "asVideoNote",
-] as const;
-
-const TELEGRAM_ATTACHMENT_MEDIA_FIELDS = [
-  "media",
-  "mediaUrl",
-  "path",
-  "filePath",
-  "fileUrl",
-  "url",
-] as const;
-
-function hasTelegramAttachmentMedia(value: unknown): boolean {
-  return (
-    Array.isArray(value) &&
-    value.some((attachment) => {
-      if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) {
-        return false;
-      }
-      const record = attachment as Record<string, unknown>;
-      return TELEGRAM_ATTACHMENT_MEDIA_FIELDS.some((field) => {
-        const media = record[field];
-        return typeof media === "string" && Boolean(media.trim());
-      });
-    })
-  );
-}
-
-function hasTelegramSendContent(args: Record<string, unknown>): boolean {
-  return (
-    TELEGRAM_SEND_CONTENT_FIELDS.some((field) => {
-      const value = args[field];
-      if (typeof value === "string") {
-        return Boolean(value.trim());
-      }
-      if (Array.isArray(value)) {
-        return value.some((entry) => typeof entry === "string" && Boolean(entry.trim()));
-      }
-      return value != null && value !== false;
-    }) ||
-    hasTelegramAttachmentMedia(args.attachments) ||
-    hasMessagePresentationBlocks(args.presentation) ||
-    hasLegacyInteractiveReplyBlocks(args.interactive)
-  );
-}
-
-function normalizeTelegramMessageActionRequest(params: {
-  action: ChannelMessageActionName;
-  args: Record<string, unknown>;
-  origin: "message-tool" | "direct";
-}): { action: ChannelMessageActionName; args: Record<string, unknown> } {
-  if (params.action === "send-location") {
-    if (hasTelegramSendContent(params.args)) {
-      throw new Error("Telegram send-location cannot be combined with message text or media.");
-    }
-    return { action: "send", args: params.args };
-  }
-  if (
-    params.origin !== "message-tool" ||
-    params.action !== "send" ||
-    !Object.hasOwn(params.args, "location") ||
-    !hasTelegramSendContent(params.args)
-  ) {
-    return { action: params.action, args: params.args };
-  }
-  const { location: _ignoredActionScopedLocation, ...args } = params.args;
-  return { action: "send", args };
-}
 
 const TELEGRAM_TOOL_DELIVERY_ACTIONS = new Set([
   "createForumTopic",
@@ -313,7 +226,6 @@ function describeTelegramMessageTool({
 export const telegramMessageActions: ChannelMessageActionAdapter = {
   describeMessageTool: describeTelegramMessageTool,
   resolveExecutionMode: () => "gateway",
-  normalizeMessageActionRequest: normalizeTelegramMessageActionRequest,
   prepareSendPayload: prepareTelegramSendPayload,
   resolveCliActionRequest: ({ action, args }) => {
     if (action !== "thread-create") {

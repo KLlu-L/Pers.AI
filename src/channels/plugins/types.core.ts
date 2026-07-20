@@ -786,18 +786,6 @@ export type ChannelMessageActionAdapter = {
   ) => ChannelMessageToolDiscovery | null | undefined;
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
   resolveExecutionMode?: (params: { action: ChannelMessageActionName }) => "local" | "gateway";
-  /**
-   * Normalizes an authorized action at the owning channel boundary before
-   * shared action validation and dispatch.
-   */
-  normalizeMessageActionRequest?: (params: {
-    action: ChannelMessageActionName;
-    args: Record<string, unknown>;
-    origin: "message-tool" | "direct";
-  }) => {
-    action: ChannelMessageActionName;
-    args: Record<string, unknown>;
-  };
   resolveCliActionRequest?: (params: {
     action: ChannelMessageActionName;
     args: Record<string, unknown>;

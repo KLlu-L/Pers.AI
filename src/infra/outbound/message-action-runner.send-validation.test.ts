@@ -21,8 +21,8 @@ const emptyConfig = {} as OpenClawConfig;
 const location = { latitude: 48.858844, longitude: 2.294351 };
 const normalizedSendPlugin = {
   ...createChannelTestPluginBase({
-    id: "normalized-send",
-    label: "Normalized Send",
+    id: "telegram",
+    label: "Telegram",
     config: {
       listAccountIds: () => ["default"],
       resolveAccount: () => ({ enabled: true }),
@@ -39,35 +39,10 @@ const normalizedSendPlugin = {
   },
   actions: {
     describeMessageTool: () => ({ actions: ["send", "send-location"] as const }),
-    normalizeMessageActionRequest: ({
-      action,
-      args,
-      origin,
-    }: {
-      action: "send" | "send-location";
-      args: Record<string, unknown>;
-      origin: "message-tool" | "direct";
-    }) => {
-      if (action === "send-location") {
-        if (typeof args.message === "string" && args.message.trim()) {
-          throw new Error("Location sends cannot be combined with message text or media.");
-        }
-        return { action: "send" as const, args };
-      }
-      if (
-        origin === "message-tool" &&
-        Object.hasOwn(args, "location") &&
-        (typeof args.message === "string" || typeof args.buffer === "string")
-      ) {
-        const { location: _ignored, ...sendArgs } = args;
-        return { action: "send" as const, args: sendArgs };
-      }
-      return { action, args };
-    },
   },
 };
 const normalizedSendConfig = {
-  channels: { "normalized-send": { enabled: true } },
+  channels: { telegram: { enabled: true } },
 } as OpenClawConfig;
 
 describe("runMessageAction send validation", () => {
@@ -85,7 +60,7 @@ describe("runMessageAction send validation", () => {
           plugin: forumTestPlugin,
         },
         {
-          pluginId: "normalized-send",
+          pluginId: "telegram",
           source: "test",
           plugin: normalizedSendPlugin,
         },
@@ -205,7 +180,7 @@ describe("runMessageAction send validation", () => {
       cfg,
       action: "send-location",
       agentId: "sandbox",
-      actionParams: { channel: "normalized-send", target: "123", location },
+      actionParams: { channel: "telegram", target: "123", location },
     });
 
     expect(result).toMatchObject({ kind: "send", action: "send" });
@@ -229,7 +204,7 @@ describe("runMessageAction send validation", () => {
         cfg,
         action: "send-location",
         agentId: "sandbox",
-        actionParams: { channel: "normalized-send", target: "123", location },
+        actionParams: { channel: "telegram", target: "123", location },
       }),
     ).rejects.toThrow('Message action "send-location" is disabled for this agent.');
   });
@@ -243,7 +218,7 @@ describe("runMessageAction send validation", () => {
       action: "send",
       actionOrigin: "message-tool",
       params: {
-        channel: "normalized-send",
+        channel: "telegram",
         target: "123",
         ...content,
         location,
@@ -259,7 +234,7 @@ describe("runMessageAction send validation", () => {
       runDrySend({
         cfg: normalizedSendConfig,
         actionParams: {
-          channel: "normalized-send",
+          channel: "telegram",
           target: "123",
           message: "hello",
           location,
@@ -274,7 +249,7 @@ describe("runMessageAction send validation", () => {
         cfg: normalizedSendConfig,
         action: "send-location",
         actionParams: {
-          channel: "normalized-send",
+          channel: "telegram",
           target: "123",
           message: "meet here",
           location,

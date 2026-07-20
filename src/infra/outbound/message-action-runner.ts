@@ -119,6 +119,7 @@ import {
 } from "./source-reply-mirror.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { resolveChannelTarget, type ResolvedMessagingTarget } from "./target-resolver.js";
+import { normalizeTelegramMessageActionRequest } from "./telegram-message-action-normalization.js";
 
 export type MessageActionRunnerGateway = {
   url?: string;
@@ -1864,15 +1865,14 @@ export async function runMessageAction(
   }
   const channel = await resolveChannel(cfg, params, input.toolContext, requestedAction);
   params.channel = channel;
-  const normalizedRequest = getChannelPlugin(channel)?.actions?.normalizeMessageActionRequest?.({
+  const normalizedRequest = normalizeTelegramMessageActionRequest({
+    channel,
     action: requestedAction,
     args: params,
     origin: input.actionOrigin ?? "direct",
   });
-  const action = normalizedRequest?.action ?? requestedAction;
-  if (normalizedRequest) {
-    params = { ...normalizedRequest.args, channel };
-  }
+  const action = normalizedRequest.action;
+  params = { ...normalizedRequest.args, channel };
   const channelPlugin = resolveOutboundChannelPlugin({ channel, cfg });
   const pluginOwnedAction = action !== "send" && action !== "poll";
   if (
