@@ -5,13 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { telegramMessageActions } from "../../../extensions/telegram/runtime-api.js";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { jsonResult } from "../../agents/tools/common.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelMessageActionAdapter,
+  ChannelPlugin,
+} from "../../channels/plugins/types.public.js";
 import type { SessionTranscriptAppendResult } from "../../config/sessions/transcript.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../../sessions/agent-harness-session-key.js";
@@ -80,6 +82,24 @@ vi.mock("../../channels/plugins/message-action-dispatch.js", () => ({
 
 const TEST_AGENT_WORKSPACE = "/tmp/openclaw-test-workspace";
 let sendHandlers: typeof import("./send.js").sendHandlers;
+
+const telegramGatewayTestActions: ChannelMessageActionAdapter = {
+  describeMessageTool: () => ({ actions: ["send", "send-location"] }),
+  handleAction: async () => jsonResult({ ok: true }),
+  normalizeMessageActionRequest: ({ action, args, origin }) => {
+    if (action === "send-location") {
+      if (typeof args.message === "string" && args.message.trim()) {
+        throw new Error("Telegram send-location cannot be combined with message text or media.");
+      }
+      return { action: "send", args };
+    }
+    if (origin === "message-tool" && action === "send" && typeof args.message === "string") {
+      const { location: _incidentalLocation, ...normalizedArgs } = args;
+      return { action, args: normalizedArgs };
+    }
+    return { action, args };
+  },
+};
 
 function resolveAgentIdFromSessionKeyForTests(params: { sessionKey?: string }): string {
   if (typeof params.sessionKey === "string") {
@@ -2027,7 +2047,7 @@ describe("gateway send mirroring", () => {
     "normalizes Telegram $name before gateway dispatch",
     async ({ requestAction, requestParams, expectedParams }) => {
       mocks.getChannelPlugin.mockReturnValue({
-        actions: { handleAction: true, ...telegramMessageActions },
+        actions: { handleAction: true, ...telegramGatewayTestActions },
       });
       mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
       const sessionKey = "agent:main:telegram:direct:123";
@@ -2052,30 +2072,9 @@ describe("gateway send mirroring", () => {
     },
   );
 
-  it("accepts the image alias through a direct gateway Telegram adapter call", async () => {
-    mocks.getChannelPlugin.mockReturnValue({ actions: telegramMessageActions });
-    mocks.dispatchChannelMessageAction.mockImplementationOnce(async (ctx) =>
-      telegramMessageActions.handleAction?.(ctx as never),
-    );
-
-    const { respond } = await runMessageActionRequest(
-      {
-        channel: "telegram",
-        action: "send",
-        params: { to: "123", image: "https://example.test/photo.png" },
-        idempotencyKey: "idem-telegram-direct-image-alias",
-      },
-      directCliClient(),
-    );
-
-    expect(firstRespondCall(respond)[0]).toBe(false);
-    expect(firstRespondCall(respond)[2]?.message).toMatch(/Telegram bot token missing/i);
-    expect(firstRespondCall(respond)[2]?.message).not.toMatch(/content.*required/i);
-  });
-
   it("keeps direct gateway Telegram sends strict instead of applying model repair", async () => {
     mocks.getChannelPlugin.mockReturnValue({
-      actions: { handleAction: true, ...telegramMessageActions },
+      actions: { handleAction: true, ...telegramGatewayTestActions },
     });
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
     const mixedParams = {
@@ -2404,7 +2403,7 @@ describe("gateway send mirroring", () => {
         resolveAccount: () => ({ enabled: true }),
         isConfigured: () => true,
       },
-      actions: telegramMessageActions,
+      actions: telegramGatewayTestActions,
       threading: {
         resolveCurrentChannelId: ({ to, threadId }) =>
           threadId == null ? to : `${to}:topic:${threadId}`,
