@@ -338,23 +338,31 @@ function effectivePriority(entry: QueueEntry): number {
  * their original static priority.
  */
 function pickNextIndex(queue: QueueEntry[]): number {
+  const first = queue[0];
+  if (!first) {
+    return 0;
+  }
   let bestIdx = 0;
-  let bestPri = effectivePriority(queue[0]);
-  let bestEnqueuedAt = queue[0].enqueuedAt;
-  let bestSeq = queue[0].sequence;
+  let bestPri = effectivePriority(first);
+  let bestEnqueuedAt = first.enqueuedAt;
+  let bestSeq = first.sequence;
   for (let i = 1; i < queue.length; i++) {
-    const pri = effectivePriority(queue[i]);
-    const enqueuedAt = queue[i].enqueuedAt;
+    const candidate = queue[i];
+    if (!candidate) {
+      continue;
+    }
+    const pri = effectivePriority(candidate);
+    const enqueuedAt = candidate.enqueuedAt;
     if (
       pri > bestPri ||
       (pri === bestPri &&
         (enqueuedAt < bestEnqueuedAt ||
-          (enqueuedAt === bestEnqueuedAt && queue[i].sequence < bestSeq)))
+          (enqueuedAt === bestEnqueuedAt && candidate.sequence < bestSeq)))
     ) {
       bestIdx = i;
       bestPri = pri;
       bestEnqueuedAt = enqueuedAt;
-      bestSeq = queue[i].sequence;
+      bestSeq = candidate.sequence;
     }
   }
   return bestIdx;
@@ -505,7 +513,7 @@ function drainLane(lane: string) {
     try {
       while (state.activeTaskIds.size < state.maxConcurrent && state.queue.length > 0) {
         const nextIdx = pickNextIndex(state.queue);
-        const entry = state.queue.splice(nextIdx, 1)[0];
+        const entry = state.queue.splice(nextIdx, 1)[0] as QueueEntry;
         const waitedMs = Date.now() - entry.enqueuedAt;
         if (waitedMs >= entry.warnAfterMs) {
           try {
