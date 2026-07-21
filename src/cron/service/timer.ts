@@ -27,6 +27,10 @@ import {
   type CronActiveJobMarker,
 } from "../active-jobs.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import {
+  cronRunOutcomeFromPrecheck,
+  runCronJobPrecheck,
+} from "../job-precheck.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { resolveCronExecutionRetryHint, type CronRetryOn } from "../retry-hint.js";
 import {
@@ -2582,6 +2586,16 @@ async function executeJobCore(
     }
     if (evaluation.message !== undefined) {
       effectiveJob = { ...job, payload: appendCronPayloadText(job.payload, evaluation.message) };
+    }
+  }
+  // Optional shell precheck #112371 — skip LLM when a cheap gate says no work.
+  if (effectiveJob.precheck?.command) {
+    const precheckResult = await runCronJobPrecheck(effectiveJob.precheck, {
+      abortSignal,
+    });
+    if (precheckResult.decision !== "run") {
+      const outcome = cronRunOutcomeFromPrecheck(precheckResult, () => state.deps.nowMs());
+      return triggerEval ? { ...outcome, triggerEval } : outcome;
     }
   }
   if (effectiveJob.payload.kind === "script") {
