@@ -395,6 +395,7 @@ export function deleteLegacySessionEntryRows(
       db.deleteFrom("session_entries").where("session_key", "=", legacyKey),
     );
   }
+  invalidateSessionStoreCache(database.path);
 }
 
 export function writeSessionEntry(
