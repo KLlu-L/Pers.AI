@@ -27,10 +27,7 @@ import {
   type CronActiveJobMarker,
 } from "../active-jobs.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
-import {
-  cronRunOutcomeFromPrecheck,
-  runCronJobPrecheck,
-} from "../job-precheck.js";
+import { cronRunOutcomeFromPrecheck, runCronJobPrecheck } from "../job-precheck.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { resolveCronExecutionRetryHint, type CronRetryOn } from "../retry-hint.js";
 import {
@@ -2537,6 +2534,14 @@ async function executeJobCore(
   if (job.precheck?.command) {
     const precheckResult = await runCronJobPrecheck(job.precheck, { abortSignal });
     if (precheckResult.decision !== "run") {
+      state.deps.log.debug(
+        {
+          jobId: job.id,
+          decision: precheckResult.decision,
+          exitCode: precheckResult.exitCode,
+        },
+        `cron: precheck ${precheckResult.decision} — skipping payload without a model call`,
+      );
       return cronRunOutcomeFromPrecheck(precheckResult, () => state.deps.nowMs());
     }
   }
