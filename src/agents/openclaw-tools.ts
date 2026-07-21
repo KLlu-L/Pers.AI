@@ -390,6 +390,9 @@ export function createOpenClawTools(
     sandboxed: options?.sandboxed,
     runtimeWebFetch: runtimeWebTools?.fetch,
     lateBindRuntimeConfig: true,
+    sessionId: options?.sessionId,
+    agentId: options?.requesterAgentIdOverride ?? sessionAgentId,
+    channel: options?.currentChannelId,
   });
   options?.recordToolPrepStage?.("openclaw-tools:web-fetch-tool");
   const messageTool = options?.disableMessageTool
@@ -480,9 +483,7 @@ export function createOpenClawTools(
   });
   const includeTranscriptsTool = resolveTranscriptsConfig(resolvedConfig?.transcripts).enabled;
   const tools: AnyAgentTool[] = [
-    createDashboardTool({
-      agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-    }),
+    createDashboardTool({ agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey }),
     ...(embedded
       ? []
       : [
@@ -518,9 +519,7 @@ export function createOpenClawTools(
             sandboxed: options?.sandboxed,
             config: resolvedConfig,
           }),
-          createScreenTool({
-            agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-          }),
+          createScreenTool({ agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey }),
           ...(options?.sandboxed
             ? []
             : [
