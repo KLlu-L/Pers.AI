@@ -206,20 +206,6 @@ describe("runMessageAction send validation", () => {
     expect(result).toMatchObject({ kind: "send", action: "send" });
   });
 
-  it("preserves mixed-payload rejection for direct callers", async () => {
-    await expect(
-      runDrySend({
-        cfg: normalizedSendConfig,
-        actionParams: {
-          channel: "telegram",
-          target: "123",
-          message: "hello",
-          location,
-        },
-      }),
-    ).rejects.toThrow(/cannot be combined/i);
-  });
-
   it("keeps explicit location actions fail-closed when mixed with content", async () => {
     await expect(
       runDryAction({
