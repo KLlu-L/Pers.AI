@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import { formatLocationText, normalizeOutboundLocation } from "../../channels/location.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
@@ -384,14 +385,18 @@ export async function mirrorDeliveredSourceReplyToTranscript(
     return false;
   }
 
+  const location = normalizeOutboundLocation(params.actionParams.location);
   const plan = createOutboundPayloadPlan([
     {
-      text: readFirstString(params.actionParams, ["message", "content", "text", "caption"]) ?? "",
+      text:
+        readFirstString(params.actionParams, ["message", "content", "text", "caption"]) ??
+        (location ? formatLocationText(location) : ""),
       mediaUrl: readFirstString(params.actionParams, [
         "mediaUrl",
         "media",
         "path",
         "filePath",
+        "image",
         "fileUrl",
       ]),
       mediaUrls: readStringArray(params.actionParams.mediaUrls),

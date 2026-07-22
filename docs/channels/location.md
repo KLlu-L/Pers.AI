@@ -67,7 +67,7 @@ The prompt renderer treats `LocationName`, `LocationAddress`, and `LocationCapti
 
 The message tool and Plugin SDK use the same `NormalizedLocation` shape for portable outbound locations. A coordinate-only payload represents a pin. Channels with native venue support may map `name` plus `address` to a venue card.
 
-Telegram currently exposes this through `message(action="send")`. Its first implementation is deliberately standalone: location payloads cannot be mixed with text or media, and incomplete venue pairs fail instead of silently dropping a name or address. Unsupported channels do not advertise the location parameter.
+Telegram exposes this through `message(action="send")` with a standalone `location` object. Location payloads cannot be mixed with text or media, and incomplete venue pairs fail instead of silently dropping a name or address. If a model-authored text or media send also contains an incidental `location` field, Telegram ignores only that field at the model-input boundary. Direct/API mixed sends remain invalid. Unsupported channels do not advertise the location parameter.
 
 ## Channel notes
 

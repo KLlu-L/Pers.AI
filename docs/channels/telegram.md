@@ -616,7 +616,7 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
 
     ### Locations and venues
 
-    Use the existing `send` action with one standalone `location` object. Coordinates send a native pin; adding both `name` and `address` sends a native venue card. Location sends cannot be combined with message text or media.
+    Use the existing `send` action with one standalone `location` object. Coordinates send a native pin; adding both `name` and `address` sends a native venue card. Location sends cannot be combined with message text or media. For model-authored text or media sends, an incidental `location` field is ignored; direct/API mixed sends remain invalid.
 
 ```json5
 {
