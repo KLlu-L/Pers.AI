@@ -172,9 +172,6 @@ function describeTelegramMessageTool({
     };
   }
   const actions = new Set<ChannelMessageActionName>(["send"]);
-  if (discovery.isEnabled("sendMessage")) {
-    actions.add("send-location");
-  }
   if (discovery.pollEnabled) {
     actions.add("poll");
   }
@@ -207,12 +204,11 @@ function describeTelegramMessageTool({
   if (discovery.isEnabled("sendMessage")) {
     schema.push({
       properties: createTelegramRichSendExtraToolSchemas(),
-      actions: ["send"],
       visibility: "all-configured",
     });
     schema.push({
       properties: createTelegramLocationToolSchema(),
-      actions: ["send-location"],
+      actions: ["send"],
       visibility: "current-channel",
     });
   }

@@ -57,7 +57,6 @@ const BUNDLED_CURRENT_CONTEXT_CACHE_READ = {
 // before the dispatcher will compile.
 const CHANNEL_MESSAGE_ACTION_READ_POLICIES = {
   send: NO_CONVERSATION_READ,
-  "send-location": NO_CONVERSATION_READ,
   broadcast: NO_CONVERSATION_READ,
   poll: NO_CONVERSATION_READ,
   "poll-vote": CONVERSATION_READ,

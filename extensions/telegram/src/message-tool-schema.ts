@@ -22,7 +22,7 @@ export function createTelegramRichSendExtraToolSchemas() {
   };
 }
 
-/** Schema for Telegram's explicit standalone location action. */
+/** Schema for Telegram's standalone location payload on the existing send action. */
 export function createTelegramLocationToolSchema() {
   return {
     location: Type.Optional(
@@ -46,7 +46,7 @@ export function createTelegramLocationToolSchema() {
         },
         {
           description:
-            'Payload for action="send-location". Coordinates send a pin; name plus address sends a venue. Do not combine with message or media.',
+            'Standalone Telegram location for action="send". Coordinates send a pin; name plus address sends a venue. Do not combine with message or media.',
         },
       ),
     ),

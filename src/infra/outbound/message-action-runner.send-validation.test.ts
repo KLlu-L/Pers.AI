@@ -11,7 +11,6 @@ import { runMessageAction } from "./message-action-runner.js";
 import {
   directOutbound,
   forumTestPlugin,
-  runDryAction,
   runDrySend,
   workspaceConfig,
   workspaceTestPlugin,
@@ -38,7 +37,7 @@ const normalizedSendPlugin = {
     },
   },
   actions: {
-    describeMessageTool: () => ({ actions: ["send", "send-location"] as const }),
+    describeMessageTool: () => ({ actions: ["send"] as const }),
   },
 };
 const normalizedSendConfig = {
@@ -163,29 +162,6 @@ describe("runMessageAction send validation", () => {
     },
   );
 
-  it("does not let a send-only allowlist authorize an explicit location action", async () => {
-    const cfg = {
-      ...normalizedSendConfig,
-      agents: {
-        list: [
-          {
-            id: "sandbox",
-            tools: { message: { actions: { allow: ["send"] } } },
-          },
-        ],
-      },
-    } as OpenClawConfig;
-
-    await expect(
-      runDryAction({
-        cfg,
-        action: "send-location",
-        agentId: "sandbox",
-        actionParams: { channel: "telegram", target: "123", location },
-      }),
-    ).rejects.toThrow('Message action "send-location" is disabled for this agent.');
-  });
-
   it.each([
     { name: "text", content: { message: "hello" } },
     { name: "buffer media", content: { buffer: "aGVsbG8=", filename: "hello.txt" } },
@@ -204,21 +180,6 @@ describe("runMessageAction send validation", () => {
     });
 
     expect(result).toMatchObject({ kind: "send", action: "send" });
-  });
-
-  it("keeps explicit location actions fail-closed when mixed with content", async () => {
-    await expect(
-      runDryAction({
-        cfg: normalizedSendConfig,
-        action: "send-location",
-        actionParams: {
-          channel: "telegram",
-          target: "123",
-          message: "meet here",
-          location,
-        },
-      }),
-    ).rejects.toThrow(/cannot be combined/i);
   });
 
   it("uses the current internal UI source as the message-tool-only send sink", async () => {
@@ -327,10 +288,10 @@ describe("runMessageAction send validation", () => {
     });
   });
 
-  it("uses the current internal source sink for an explicit standalone location", async () => {
+  it("uses the current internal source sink for a standalone location send", async () => {
     const result = await runMessageAction({
       cfg: emptyConfig,
-      action: "send-location",
+      action: "send",
       params: { location },
       toolContext: {
         currentChannelProvider: "telegram",
@@ -352,22 +313,6 @@ describe("runMessageAction send validation", () => {
         sourceReply: { location },
       },
     });
-  });
-
-  it("rejects mixed explicit location content before selecting an internal source sink", async () => {
-    await expect(
-      runMessageAction({
-        cfg: emptyConfig,
-        action: "send-location",
-        params: { message: "meet here", location },
-        toolContext: {
-          currentChannelProvider: "telegram",
-          currentChannelId: "user:123456789",
-        },
-        sessionKey: "agent:main:telegram:direct:123456789",
-        sourceReplyDeliveryMode: "message_tool_only",
-      }),
-    ).rejects.toThrow(/cannot be combined/i);
   });
 
   it("requires source address context before inferring non-webchat source sinks", async () => {

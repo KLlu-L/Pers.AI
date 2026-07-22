@@ -5,7 +5,7 @@ const location = { latitude: 48.858844, longitude: 2.294351 };
 
 function normalize(params: {
   channel?: string;
-  action?: "send" | "send-location";
+  action?: "send";
   args: Record<string, unknown>;
   origin?: "message-tool" | "direct";
 }) {
@@ -50,22 +50,6 @@ describe("Telegram message action normalization", () => {
       args: { location },
     });
   });
-
-  it("translates explicit standalone location sends after authorization", () => {
-    expect(normalize({ action: "send-location", args: { location } })).toEqual({
-      action: "send",
-      args: { location },
-    });
-  });
-
-  it.each([{ message: "meet here" }, { attachments: [{ filePath: "/tmp/photo.png" }] }])(
-    "rejects explicit location sends mixed with content",
-    (content) => {
-      expect(() => normalize({ action: "send-location", args: { ...content, location } })).toThrow(
-        /cannot be combined/i,
-      );
-    },
-  );
 
   it("keeps direct mixed sends strict", () => {
     expect(normalize({ args: { message: "hello", location }, origin: "direct" })).toEqual({

@@ -17,16 +17,7 @@ describe("telegram actions contract", () => {
             },
           },
         } as OpenClawConfig,
-        expectedActions: [
-          "send",
-          "send-location",
-          "poll",
-          "react",
-          "delete",
-          "edit",
-          "topic-create",
-          "topic-edit",
-        ],
+        expectedActions: ["send", "poll", "react", "delete", "edit", "topic-create", "topic-edit"],
         expectedCapabilities: ["delivery-pin", "presentation"],
       },
     ],
@@ -108,7 +99,7 @@ describe("telegram actions contract", () => {
     expect(capabilities).toContain("inlineButtons");
   });
 
-  it("advertises an explicit Telegram location action", () => {
+  it("advertises rich send parameters without adding Telegram-only actions", () => {
     const discovery = telegramPlugin.actions?.describeMessageTool?.({
       cfg: {
         channels: { telegram: { botToken: "test-token-placeholder" } },
@@ -119,15 +110,13 @@ describe("telegram actions contract", () => {
     const properties = Object.assign({}, ...contributions.map((entry) => entry.properties));
 
     expect(discovery?.actions).not.toContain("sendVideoNote");
-    expect(discovery?.actions).toContain("send-location");
+    expect(discovery?.actions).not.toContain("sendLocation");
     expect(properties).toHaveProperty("asVideoNote");
     expect(properties).toHaveProperty("location");
     expect(contributions.find((entry) => entry.properties.asVideoNote)?.visibility).toBe(
       "all-configured",
     );
-    expect(contributions.find((entry) => entry.properties.location)?.actions).toEqual([
-      "send-location",
-    ]);
+    expect(contributions.find((entry) => entry.properties.location)?.actions).toEqual(["send"]);
     expect(contributions.find((entry) => entry.properties.location)?.visibility).toBe(
       "current-channel",
     );

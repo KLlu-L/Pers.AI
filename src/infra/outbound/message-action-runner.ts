@@ -1842,52 +1842,35 @@ export async function runMessageAction(
   parseJsonMessageParam(params, "delivery");
   parseInteractiveParam(params);
 
-  const requestedAction = input.action;
+  const action = input.action;
   enforceMessageActionAllowlist({
     cfg,
     agentId: resolvedAgentId,
-    action: requestedAction,
+    action,
   });
-  if (requestedAction === "broadcast") {
+  if (action === "broadcast") {
     return handleBroadcastAction(input, params);
   }
-  if (requestedAction === "send" && hasPollCreationParams(params)) {
+  if (action === "send" && hasPollCreationParams(params)) {
     throw new Error('Poll fields require action "poll"; use action "poll" instead of "send".');
   }
-  // `send-location` is a Telegram-specific public action that becomes a
-  // canonical send after authorization. Validate and project it before the
-  // source-reply decisions so local message-tool delivery follows the same
-  // sink and best-effort policy as every other terminal send.
-  const sourceReplyInput =
-    requestedAction === "send-location"
-      ? {
-          ...input,
-          action: normalizeTelegramMessageActionRequest({
-            channel: "telegram",
-            action: requestedAction,
-            args: params,
-            origin: input.actionOrigin ?? "direct",
-          }).action,
-        }
-      : input;
-  if (await shouldUseInternalSourceReplySink(sourceReplyInput, params)) {
+  if (await shouldUseInternalSourceReplySink(input, params)) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
-  applyImplicitSourceReplySendPolicy(sourceReplyInput, params);
+  applyImplicitSourceReplySendPolicy(input, params);
   // Missing targets must fail before channel discovery, which can bootstrap or
   // probe configured plugins. Non-standard params may still be owner aliases.
-  if (actionRequiresTarget(requestedAction) && !hasPotentialActionTargetInput(input, params)) {
-    throw new Error(`Action ${requestedAction} requires a target.`);
+  if (actionRequiresTarget(action) && !hasPotentialActionTargetInput(input, params)) {
+    throw new Error(`Action ${action} requires a target.`);
   }
-  const channel = await resolveChannel(cfg, params, input.toolContext, requestedAction);
+  const channel = await resolveChannel(cfg, params, input.toolContext, action);
   params.channel = channel;
   const normalizedRequest = normalizeTelegramMessageActionRequest({
     channel,
-    action: requestedAction,
+    action,
     args: params,
     origin: input.actionOrigin ?? "direct",
   });
-  const action = normalizedRequest.action;
   params = { ...normalizedRequest.args, channel };
   const channelPlugin = resolveOutboundChannelPlugin({ channel, cfg });
   const pluginOwnedAction = action !== "send" && action !== "poll";

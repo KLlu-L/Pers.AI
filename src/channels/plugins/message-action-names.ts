@@ -4,7 +4,6 @@
  */
 export const CHANNEL_MESSAGE_ACTION_NAMES = [
   "send",
-  "send-location",
   "broadcast",
   "poll",
   "poll-vote",

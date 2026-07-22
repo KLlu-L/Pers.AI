@@ -17,7 +17,6 @@ const CORE_MESSAGING_TOOLS = new Set([
 ]);
 const MESSAGE_TOOL_SEND_ACTIONS = new Set([
   "send",
-  "send-location",
   "thread-reply",
   "sendWithEffect",
   "sendAttachment",

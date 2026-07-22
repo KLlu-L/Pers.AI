@@ -75,12 +75,6 @@ export function normalizeTelegramMessageActionRequest(params: {
   if (params.channel !== "telegram") {
     return { action: params.action, args: params.args };
   }
-  if (params.action === "send-location") {
-    if (hasTelegramSendContent(params.args)) {
-      throw new Error("Telegram send-location cannot be combined with message text or media.");
-    }
-    return { action: "send", args: params.args };
-  }
   if (
     params.origin !== "message-tool" ||
     params.action !== "send" ||

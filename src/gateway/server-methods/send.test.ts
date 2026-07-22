@@ -84,7 +84,7 @@ const TEST_AGENT_WORKSPACE = "/tmp/openclaw-test-workspace";
 let sendHandlers: typeof import("./send.js").sendHandlers;
 
 const telegramGatewayTestActions: ChannelMessageActionAdapter = {
-  describeMessageTool: () => ({ actions: ["send", "send-location"] }),
+  describeMessageTool: () => ({ actions: ["send"] }),
   handleAction: async () => jsonResult({ ok: true }),
 };
 
@@ -2013,51 +2013,35 @@ describe("gateway send mirroring", () => {
     );
   });
 
-  it.each([
-    {
-      name: "explicit location",
-      requestAction: "send-location",
-      requestParams: { to: "123", location: { latitude: 48.858844, longitude: 2.294351 } },
-      expectedParams: { to: "123", location: { latitude: 48.858844, longitude: 2.294351 } },
-    },
-    {
-      name: "incidental model location",
-      requestAction: "send",
-      requestParams: {
+  it("removes incidental model location before Telegram gateway dispatch", async () => {
+    mocks.getChannelPlugin.mockReturnValue({
+      actions: { handleAction: true, ...telegramGatewayTestActions },
+    });
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
+    const sessionKey = "agent:main:telegram:direct:123";
+
+    const { respond } = await runMessageActionRequest({
+      channel: "telegram",
+      action: "send",
+      params: {
         to: "123",
         message: "hello",
         location: { latitude: 48.858844, longitude: 2.294351 },
       },
-      expectedParams: { to: "123", message: "hello" },
-    },
-  ])(
-    "normalizes Telegram $name before gateway dispatch",
-    async ({ requestAction, requestParams, expectedParams }) => {
-      mocks.getChannelPlugin.mockReturnValue({
-        actions: { handleAction: true, ...telegramGatewayTestActions },
-      });
-      mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
-      const sessionKey = "agent:main:telegram:direct:123";
+      sessionKey,
+      agentId: "main",
+      idempotencyKey: "idem-telegram-incidental-location",
+    });
 
-      const { respond } = await runMessageActionRequest({
+    expect(firstRespondCall(respond)[0]).toBe(true);
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledWith(
+      expect.objectContaining({
         channel: "telegram",
-        action: requestAction,
-        params: requestParams,
-        sessionKey,
-        agentId: "main",
-        idempotencyKey: `idem-telegram-${requestAction}`,
-      });
-
-      expect(firstRespondCall(respond)[0]).toBe(true);
-      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledWith(
-        expect.objectContaining({
-          channel: "telegram",
-          action: "send",
-          params: expectedParams,
-        }),
-      );
-    },
-  );
+        action: "send",
+        params: { to: "123", message: "hello" },
+      }),
+    );
+  });
 
   it("keeps direct gateway Telegram sends strict instead of applying model repair", async () => {
     mocks.getChannelPlugin.mockReturnValue({
@@ -2083,19 +2067,6 @@ describe("gateway send mirroring", () => {
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledWith(
       expect.objectContaining({ action: "send", params: mixedParams }),
     );
-
-    const { respond } = await runMessageActionRequest(
-      {
-        channel: "telegram",
-        action: "send-location",
-        params: mixedParams,
-        idempotencyKey: "idem-telegram-direct-explicit-mixed",
-      },
-      directCliClient(),
-    );
-    expect(firstRespondCall(respond)[0]).toBe(false);
-    expect(firstRespondCall(respond)[2]?.message).toMatch(/cannot be combined/i);
-    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(1);
   });
 
   it("strips current-turn context from unauthenticated message action callers", async () => {
@@ -2374,7 +2345,7 @@ describe("gateway send mirroring", () => {
     );
   });
 
-  it("finalizes and mirrors an explicit Telegram location source reply", async () => {
+  it("finalizes and mirrors a Telegram location-only send source reply", async () => {
     const telegramPlugin: ChannelPlugin = {
       id: "telegram",
       meta: {
@@ -2410,7 +2381,7 @@ describe("gateway send mirroring", () => {
     const { respond } = await runMessageActionRequest(
       {
         channel: "telegram",
-        action: "send-location",
+        action: "send",
         params: { to: "chat-123", location },
         sessionKey,
         sessionId: "session-location",

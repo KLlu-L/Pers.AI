@@ -40,7 +40,6 @@ describe("messaging delivery action classification", () => {
   });
 
   it("keeps visible side effects broader than terminal reply sends", () => {
-    expect(isMessagingToolSendAction("message", { action: "send-location" })).toBe(true);
     expect(isMessagingToolSendAction("message", { action: "poll" })).toBe(false);
     expect(isMessagingToolTargetEvidenceAction("message", { action: "poll" })).toBe(true);
     expect(isMessagingToolTargetEvidenceAction("message", { action: "reply" })).toBe(true);

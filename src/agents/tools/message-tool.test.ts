@@ -134,8 +134,6 @@ vi.mock("../../channels/plugins/bundled.js", async () => {
 });
 
 type RunMessageActionInput = {
-  action?: string;
-  actionOrigin?: "message-tool";
   agentId?: string;
   cfg?: unknown;
   conversationReadOrigin?: "delegated" | "direct-operator";
@@ -988,44 +986,6 @@ describe("message tool secret scoping", () => {
     expect(terminal?.sourceReplyToolCallId).toBe("message_terminal");
     expect(progress?.params).not.toHaveProperty("final");
     expect(terminal?.params).not.toHaveProperty("final");
-  });
-
-  it("classifies explicit location sends as terminal source replies", async () => {
-    mockSendResult();
-    const sessionKey = "agent:main:telegram:direct:123";
-    const turnCapability = mintMessageActionTurnCapability({
-      agentId: "main",
-      runId: "run-location-source-reply",
-      sessionId: "session-location-source-reply",
-      sessionKey,
-      toolContext: {
-        currentChannelProvider: "telegram",
-        currentChannelId: "123",
-        currentSourceTurnId: "source-turn-location",
-      },
-    });
-    mintedTurnCapabilities.push(turnCapability);
-    const tool = createMessageTool({
-      getRuntimeConfig: mocks.getRuntimeConfig,
-      runMessageAction: mocks.runMessageAction as never,
-      agentId: "main",
-      agentSessionKey: sessionKey,
-      runId: "run-location-source-reply",
-      sessionId: "session-location-source-reply",
-      messageActionTurnCapability: turnCapability,
-      sourceReplyDeliveryMode: "message_tool_only",
-    });
-
-    await tool.execute("message_location_terminal", {
-      action: "send-location",
-      to: "123",
-      location: { latitude: 48.858844, longitude: 2.294351 },
-    });
-
-    const terminal = firstRunMessageActionInput();
-    expect(terminal?.action).toBe("send-location");
-    expect(terminal?.sourceReplyFinal).toBe(true);
-    expect(terminal?.sourceReplyToolCallId).toBe("message_location_terminal");
   });
 
   it("assigns remote terminal source-reply receipts to the caller", async () => {
@@ -2078,7 +2038,6 @@ describe("message tool path passthrough", () => {
 
     expect(call?.params?.[field]).toBe(value);
     expect(call?.params?.media).toBeUndefined();
-    expect(call?.actionOrigin).toBe("message-tool");
   });
 });
 
@@ -2112,21 +2071,12 @@ describe("message tool schema scoping", () => {
     label: "Telegram",
     docsPath: "/channels/telegram",
     blurb: "Telegram test plugin.",
-    actions: ["send", "send-location", "react", "poll"],
+    actions: ["send", "react", "poll"],
     capabilities: ["presentation"],
     toolSchema: () => [
       {
         properties: createTelegramPollExtraToolSchemas(),
         visibility: "all-configured",
-      },
-      {
-        actions: ["send-location"],
-        properties: {
-          location: Type.Optional(
-            Type.Object({ latitude: Type.Number(), longitude: Type.Number() }),
-          ),
-        },
-        visibility: "current-channel",
       },
     ],
   });
@@ -2157,7 +2107,7 @@ describe("message tool schema scoping", () => {
     {
       provider: "telegram",
       expectTelegramPollExtras: true,
-      expectedActions: ["send", "send-location", "react", "poll", "poll-vote"],
+      expectedActions: ["send", "react", "poll", "poll-vote"],
     },
     {
       provider: "discord",
@@ -2256,14 +2206,6 @@ describe("message tool schema scoping", () => {
         expect(properties.pollDurationSeconds).toBeUndefined();
         expect(properties.pollAnonymous).toBeUndefined();
         expect(properties.pollPublic).toBeUndefined();
-      }
-      if (provider === "telegram") {
-        expect(actionEnum).toContain("send-location");
-        expect(properties).toHaveProperty("location");
-      } else {
-        expect(actionEnum).toContain("send");
-        expect(actionEnum).not.toContain("send-location");
-        expect(properties.location).toBeUndefined();
       }
       expect(properties).toHaveProperty("pollId");
       expect(properties).toHaveProperty("pollOptionIndex");
