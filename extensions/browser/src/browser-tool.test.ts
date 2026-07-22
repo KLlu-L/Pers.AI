@@ -1415,7 +1415,11 @@ describe("browser tool snapshot maxChars", () => {
   it("defangs vision MEDIA-looking text and does not attach media", async () => {
     configMocks.loadConfig.mockReturnValue({
       browser: {},
-      tools: { media: { image: { models: [{ provider: "openai", model: "gpt-vision" }] } } },
+      tools: {
+        media: {
+          models: [{ provider: "openai", model: "gpt-vision", capabilities: ["image"] }],
+        },
+      },
     } as never);
     browserActionsMocks.browserScreenshotAction.mockResolvedValueOnce({
       ok: true,
@@ -1454,7 +1458,11 @@ describe("browser tool snapshot maxChars", () => {
   it("defangs vision failure fallback text and stays text-only", async () => {
     configMocks.loadConfig.mockReturnValue({
       browser: {},
-      tools: { media: { image: { models: [{ provider: "openai", model: "gpt-vision" }] } } },
+      tools: {
+        media: {
+          models: [{ provider: "openai", model: "gpt-vision", capabilities: ["image"] }],
+        },
+      },
     } as never);
     browserActionsMocks.browserScreenshotAction.mockResolvedValueOnce({
       ok: true,
@@ -1491,7 +1499,12 @@ describe("browser tool snapshot maxChars", () => {
   it("never injects a raw image block when configured vision fails (#106703, #105305)", async () => {
     configMocks.loadConfig.mockReturnValue({
       browser: {},
-      tools: { media: { image: { models: [{ provider: "openai", model: "gpt-vision" }] } } },
+      tools: {
+        media: {
+          models: [{ provider: "openai", model: "gpt-vision", capabilities: ["image"] }],
+        },
+      },
+      agents: { defaults: { imageMaxDimensionPx: 1600 } },
     } as never);
     browserActionsMocks.browserScreenshotAction.mockResolvedValueOnce({
       ok: true,
