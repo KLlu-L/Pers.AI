@@ -2887,7 +2887,7 @@ describe("QmdMemoryManager", () => {
         startLine: 7,
         endLine: 7,
         score: 0.93,
-        snippet: "@@ -7,1\nrouter glacier backup",
+        snippet: "router glacier backup",
         source: "memory",
       },
     ]);
@@ -3054,7 +3054,7 @@ describe("QmdMemoryManager", () => {
         startLine: 1,
         endLine: 1,
         score: 1,
-        snippet: "@@ -1,1\nremember this",
+        snippet: "remember this",
         source: "memory",
       },
     ]);
@@ -4583,7 +4583,8 @@ describe("QmdMemoryManager", () => {
                 collection: "workspace-main",
                 start_line: 8,
                 end_line: 10,
-                snippet: "@@ -20,3\nline one\nline two\nline three",
+                snippet:
+                  "11: @@ -20,3 @@ (19 before, 0 after)\n12: line one\n13: line two\n14: line three",
               },
             ],
           }),
@@ -4618,7 +4619,7 @@ describe("QmdMemoryManager", () => {
         startLine: 8,
         endLine: 10,
         score: 0.91,
-        snippet: "@@ -20,3\nline one\nline two\nline three",
+        snippet: "line one\nline two\nline three",
         source: "memory",
       },
     ]);
@@ -4687,12 +4688,12 @@ describe("QmdMemoryManager", () => {
       return results;
     };
 
-    await expect(searchWithLimits({ maxSnippetChars: 12, maxInjectedChars: 100 })).resolves.toEqual(
-      [expect.objectContaining({ snippet: "@@ -1,1\nabc" })],
-    );
-    await expect(searchWithLimits({ maxSnippetChars: 100, maxInjectedChars: 12 })).resolves.toEqual(
-      [expect.objectContaining({ snippet: "@@ -1,1\nabc" })],
-    );
+    await expect(searchWithLimits({ maxSnippetChars: 5, maxInjectedChars: 100 })).resolves.toEqual([
+      expect.objectContaining({ snippet: "abc😀" }),
+    ]);
+    await expect(searchWithLimits({ maxSnippetChars: 100, maxInjectedChars: 5 })).resolves.toEqual([
+      expect.objectContaining({ snippet: "abc😀" }),
+    ]);
   });
 
   it("uses snippet header width when mcporter only returns a start line", async () => {
@@ -4760,7 +4761,7 @@ describe("QmdMemoryManager", () => {
         startLine: 8,
         endLine: 10,
         score: 0.73,
-        snippet: "@@ -20,3\nline one\nline two\nline three",
+        snippet: "line one\nline two\nline three",
         source: "memory",
       },
     ]);
@@ -6953,7 +6954,7 @@ describe("QmdMemoryManager", () => {
         startLine: 5,
         endLine: 6,
         score: 1,
-        snippet: "@@ -5,2\nremember this\nnext line",
+        snippet: "remember this\nnext line",
         source: "memory",
       },
     ]);
@@ -7027,7 +7028,7 @@ describe("QmdMemoryManager", () => {
         startLine: 3,
         endLine: 3,
         score: 0.9,
-        snippet: "@@ -3,1\nworkspace hit",
+        snippet: "workspace hit",
         source: "memory",
       },
     ]);
@@ -7077,7 +7078,7 @@ describe("QmdMemoryManager", () => {
         startLine: 4,
         endLine: 4,
         score: 0.71,
-        snippet: "@@ -4,1\ntoken unlock",
+        snippet: "token unlock",
         source: "memory",
       },
     ]);
@@ -7142,7 +7143,7 @@ describe("QmdMemoryManager", () => {
         startLine: 2,
         endLine: 2,
         score: 0.84,
-        snippet: "@@ -2,1\nsession canary",
+        snippet: "session canary",
         source: "sessions",
       },
     ]);
@@ -7244,7 +7245,7 @@ describe("QmdMemoryManager", () => {
         startLine: 2,
         endLine: 2,
         score: 0.8,
-        snippet: "@@ -2,1\nsession hit",
+        snippet: "session hit",
         source: "sessions",
       },
     ]);
@@ -7320,7 +7321,7 @@ describe("QmdMemoryManager", () => {
         startLine: 2,
         endLine: 2,
         score: 0.8,
-        snippet: "@@ -2,1\nworkspace fact",
+        snippet: "workspace fact",
         source: "memory",
       },
       {
@@ -7328,7 +7329,7 @@ describe("QmdMemoryManager", () => {
         startLine: 1,
         endLine: 1,
         score: 0.7,
-        snippet: "@@ -1,1\nnotes guide",
+        snippet: "notes guide",
         source: "memory",
       },
     ]);
