@@ -50,6 +50,7 @@ import {
   setActiveEmbeddedRunLifecycleGeneration,
   type ActiveEmbeddedRunSnapshot,
   type AbandonedEmbeddedRun,
+  type EmbeddedAgentAbortReason,
   type EmbeddedAgentQueueHandle,
   type EmbeddedAgentQueueMessageOptions,
   type EmbeddedRunWaiter,
@@ -61,6 +62,7 @@ export {
   listActiveEmbeddedRunSessionIds,
   listActiveEmbeddedRunSessionKeys,
   resolveActiveEmbeddedRunSessionId,
+  type EmbeddedAgentAbortReason,
   type EmbeddedAgentQueueHandle,
   type EmbeddedAgentQueueMessageOptions,
 } from "./run-state.js";
@@ -518,19 +520,22 @@ function prepareEmbeddedAgentQueueMessage(
  * - With a sessionId, aborts that single run.
  * - With no sessionId, supports targeted abort modes (for example, compacting runs only).
  */
-export function abortEmbeddedAgentRun(sessionId: string): boolean;
+export function abortEmbeddedAgentRun(
+  sessionId: string,
+  opts?: { reason?: EmbeddedAgentAbortReason },
+): boolean;
 export function abortEmbeddedAgentRun(
   sessionId: undefined,
-  opts: { mode: "all" | "compacting"; reason?: "restart" },
+  opts: { mode: "all" | "compacting"; reason?: EmbeddedAgentAbortReason },
 ): boolean;
 export function abortEmbeddedAgentRun(
   sessionId?: string,
-  opts?: { mode?: "all" | "compacting"; reason?: "restart" },
+  opts?: { mode?: "all" | "compacting"; reason?: EmbeddedAgentAbortReason },
 ): boolean {
   if (typeof sessionId === "string" && sessionId.length > 0) {
     const handle = ACTIVE_EMBEDDED_RUNS.get(sessionId);
     if (!handle) {
-      if (abortReplyRunBySessionId(sessionId)) {
+      if (abortReplyRunBySessionId(sessionId, opts?.reason)) {
         return true;
       }
       diag.debug(`abort failed: sessionId=${sessionId} reason=no_active_run`);
@@ -794,25 +799,29 @@ export async function abortAndDrainEmbeddedAgentRun(params: {
   settleMs?: number;
   forceClear?: boolean;
   reason?: string;
+  abortReason?: EmbeddedAgentAbortReason;
 }): Promise<AbortAndDrainEmbeddedAgentRunResult> {
   const settleMs = params.settleMs ?? 15_000;
-  // Recovery is a staleness expiry: stamp run_stalled on the reply operation
-  // BEFORE any handle abort, or the run loop's abort handler re-enters
-  // abortByUser and misattributes the watchdog kill to the user.
+  const abortReason =
+    params.abortReason ?? (params.reason === "stuck_recovery" ? "stuck_recovery" : undefined);
+  const abortOptions = abortReason ? { reason: abortReason } : undefined;
+  const hasActiveEmbeddedHandle = ACTIVE_EMBEDDED_RUNS.has(params.sessionId);
+  // Reply ownership must cancel the same live embedded handle first so model
+  // fallback can keep using the reply's caller signal. Without a live handle,
+  // recovery is terminal because no attempt can classify a replay-safe phase.
   const expiredReplyRun =
     params.reason === "stuck_recovery" &&
+    hasActiveEmbeddedHandle &&
     expireStaleReplyRunBySessionId(params.sessionId, "stuck_recovery");
-  if (expiredReplyRun && !ACTIVE_EMBEDDED_RUNS.has(params.sessionId)) {
-    // Reply expiry aborts synchronously and clears registry ownership. Let the
-    // command lane observe that abort before recovery decides whether to reset it.
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    const drained = await waitForEmbeddedAgentRunEnd(params.sessionId, settleMs);
-    return { aborted: true, drained, forceCleared: false };
+  const aborted = expiredReplyRun || abortEmbeddedAgentRun(params.sessionId, abortOptions);
+  const currentAttemptAlreadyDrained =
+    expiredReplyRun && !ACTIVE_EMBEDDED_RUNS.has(params.sessionId);
+  const drained = aborted
+    ? currentAttemptAlreadyDrained || (await waitForEmbeddedAgentRunEnd(params.sessionId, settleMs))
+    : false;
+  if (expiredReplyRun && params.forceClear === true && !drained) {
+    abortReplyRunBySessionId(params.sessionId, "stuck_recovery");
   }
-  const aborted = abortEmbeddedAgentRun(params.sessionId) || expiredReplyRun;
-  const drained = aborted ? await waitForEmbeddedAgentRunEnd(params.sessionId, settleMs) : false;
   const forceCleared =
     params.forceClear === true && (!aborted || !drained)
       ? forceClearEmbeddedAgentRun(params.sessionId, params.sessionKey, params.reason)

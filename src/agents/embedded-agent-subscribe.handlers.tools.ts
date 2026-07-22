@@ -291,6 +291,7 @@ function buildToolStartWarningArgsPreview(rawArgsPreview: string | undefined): s
 type ToolStartRecord = {
   startTime: number;
   args: unknown;
+  potentialSideEffect: boolean;
   hasRepliedRef?: { value: boolean };
 };
 
@@ -307,6 +308,17 @@ export function countActiveToolExecutions(runId: string): number {
   let count = 0;
   for (const key of toolStartData.keys()) {
     if (key.startsWith(prefix)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function countActivePotentialSideEffectToolExecutions(runId: string): number {
+  const prefix = `${runId}:`;
+  let count = 0;
+  for (const [key, record] of toolStartData) {
+    if (key.startsWith(prefix) && record.potentialSideEffect) {
       count += 1;
     }
   }
@@ -1026,13 +1038,6 @@ export function handleToolExecutionStart(
     });
 
     const startedAt = Date.now();
-    toolStartData.set(buildToolStartKey(runId, toolCallId), {
-      startTime: startedAt,
-      args,
-      ...(ctx.params.hasRepliedRef
-        ? { hasRepliedRef: { value: ctx.params.hasRepliedRef.value } }
-        : {}),
-    });
     traceToolExecutionStart({ ctx, toolName, toolCallId, args });
 
     if (toolName === "read") {
@@ -1100,10 +1105,16 @@ export function handleToolExecutionStart(
       evt.replaySafe === true ||
       ctx.params.replaySafeToolNames?.has(rawToolName) === true ||
       ctx.params.replaySafeToolNames?.has(toolName) === true;
-    ctx.state.toolMetaById.set(
-      toolCallId,
-      buildToolCallSummary(toolName, args, meta, instanceReplaySafe, false),
-    );
+    const callSummary = buildToolCallSummary(toolName, args, meta, instanceReplaySafe, false);
+    toolStartData.set(buildToolStartKey(runId, toolCallId), {
+      startTime: startedAt,
+      args,
+      potentialSideEffect: !callSummary.replaySafe,
+      ...(ctx.params.hasRepliedRef
+        ? { hasRepliedRef: { value: ctx.params.hasRepliedRef.value } }
+        : {}),
+    });
+    ctx.state.toolMetaById.set(toolCallId, callSummary);
     ctx.log.debug(
       `embedded run tool start: runId=${ctx.params.runId} tool=${toolName} toolCallId=${toolCallId}`,
     );

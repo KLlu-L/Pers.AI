@@ -24,6 +24,8 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
  * The maps are global-singleton backed so reloads and lazy imports inside the same gateway process
  * do not split active-run bookkeeping.
  */
+export type EmbeddedAgentAbortReason = "user_abort" | "restart" | "superseded" | "stuck_recovery";
+
 export type EmbeddedAgentQueueHandle = {
   kind?: "embedded";
   runId?: string;
@@ -35,8 +37,8 @@ export type EmbeddedAgentQueueHandle = {
   supportsTranscriptCommitWait?: boolean;
   /** True only when queueMessage preserves images supplied in its options. */
   supportsQueueMessageImages?: boolean;
-  cancel?: (reason?: "user_abort" | "restart" | "superseded") => void;
-  abort: (reason?: "restart") => void;
+  cancel?: (reason?: EmbeddedAgentAbortReason) => void;
+  abort: (reason?: EmbeddedAgentAbortReason) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
 };
