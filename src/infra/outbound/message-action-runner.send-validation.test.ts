@@ -327,6 +327,49 @@ describe("runMessageAction send validation", () => {
     });
   });
 
+  it("uses the current internal source sink for an explicit standalone location", async () => {
+    const result = await runMessageAction({
+      cfg: emptyConfig,
+      action: "send-location",
+      params: { location },
+      toolContext: {
+        currentChannelProvider: "telegram",
+        currentChannelId: "user:123456789",
+        currentMessageId: 98765,
+      },
+      sessionKey: "agent:main:telegram:direct:123456789",
+      sourceReplyDeliveryMode: "message_tool_only",
+    });
+
+    expect(result).toMatchObject({
+      kind: "send",
+      action: "send",
+      channel: "webchat",
+      to: "current-run",
+      handledBy: "internal-source",
+      payload: {
+        sourceReplySink: "internal-ui",
+        sourceReply: { location },
+      },
+    });
+  });
+
+  it("rejects mixed explicit location content before selecting an internal source sink", async () => {
+    await expect(
+      runMessageAction({
+        cfg: emptyConfig,
+        action: "send-location",
+        params: { message: "meet here", location },
+        toolContext: {
+          currentChannelProvider: "telegram",
+          currentChannelId: "user:123456789",
+        },
+        sessionKey: "agent:main:telegram:direct:123456789",
+        sourceReplyDeliveryMode: "message_tool_only",
+      }),
+    ).rejects.toThrow(/cannot be combined/i);
+  });
+
   it("requires source address context before inferring non-webchat source sinks", async () => {
     await expect(
       runMessageAction({

@@ -1854,10 +1854,26 @@ export async function runMessageAction(
   if (requestedAction === "send" && hasPollCreationParams(params)) {
     throw new Error('Poll fields require action "poll"; use action "poll" instead of "send".');
   }
-  if (await shouldUseInternalSourceReplySink(input, params)) {
+  // `send-location` is a Telegram-specific public action that becomes a
+  // canonical send after authorization. Validate and project it before the
+  // source-reply decisions so local message-tool delivery follows the same
+  // sink and best-effort policy as every other terminal send.
+  const sourceReplyInput =
+    requestedAction === "send-location"
+      ? {
+          ...input,
+          action: normalizeTelegramMessageActionRequest({
+            channel: "telegram",
+            action: requestedAction,
+            args: params,
+            origin: input.actionOrigin ?? "direct",
+          }).action,
+        }
+      : input;
+  if (await shouldUseInternalSourceReplySink(sourceReplyInput, params)) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
-  applyImplicitSourceReplySendPolicy(input, params);
+  applyImplicitSourceReplySendPolicy(sourceReplyInput, params);
   // Missing targets must fail before channel discovery, which can bootstrap or
   // probe configured plugins. Non-standard params may still be owner aliases.
   if (actionRequiresTarget(requestedAction) && !hasPotentialActionTargetInput(input, params)) {
