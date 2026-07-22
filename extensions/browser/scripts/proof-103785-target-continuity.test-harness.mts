@@ -235,7 +235,8 @@ function pairedRelayReplyFor(
     }
     case "cdp": {
       if (command.method === "Page.navigate") {
-        const url = typeof command.params?.url === "string" ? command.params.url : "";
+        const navigateParams = command.params as { url?: unknown } | undefined;
+        const url = typeof navigateParams?.url === "string" ? navigateParams.url : "";
         const tab = tabs.get(command.tabId);
         if (tab && url) {
           tab.url = url;
