@@ -1258,19 +1258,17 @@ export function applyJobPatch(
       job.payload = normalizeCronScriptPayload(job.payload);
     }
   }
-<<<<<<< HEAD
   if (cronJobUsesToolRuntime(job) && (!previouslyUsedToolRuntime || explicitlyClearsToolsAllow)) {
     // `null` means unrestricted, not a return to ambiguous legacy semantics.
     // Ordinary edits to an existing capless job intentionally remain legacy.
     applyDefaultCronToolsAllow(job);
-=======
+  }
   if ("precheck" in patch) {
     if (patch.precheck === null || patch.precheck === undefined) {
       delete job.precheck;
     } else {
       job.precheck = structuredClone(patch.precheck);
     }
->>>>>>> 4eb6760a288 (feat(cron): add shell precheck gate to skip LLM when no work)
   }
   if (patch.delivery) {
     const implicitMode = resolveCronDeliveryPlan(job).mode;
