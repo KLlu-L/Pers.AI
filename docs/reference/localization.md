@@ -48,6 +48,14 @@ and opens a generated pull request with auto-merge disabled. Generated changes
 and manual/release validation run the strict
 `pnpm localization:catalogs:check` path.
 
+Owner adapters in `localization/surfaces.json` enumerate product-facing source
+roots; they do not scan every string literal. When a new source appears under a
+declared root, add a disposition with its semantic owner: adopt it into
+`localization/catalogs.json`, identify the conforming owner pipeline, or record
+an English-only, platform-constrained, or deferred rationale. Existing debt is
+baselined explicitly. Run `pnpm localization:surfaces:check` before opening the
+pull request.
+
 Other CLI commands, the TUI, Gateway errors, approvals, channels, plugins, and
 skill metadata do not gain localization merely because the shared runtime can
 render a catalog. Add each message family through its existing owner and review
