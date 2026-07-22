@@ -2345,6 +2345,65 @@ describe("gateway send mirroring", () => {
     );
   });
 
+  it("mirrors an image alias from a Telegram terminal source reply", async () => {
+    mocks.getChannelPlugin.mockReturnValue({
+      actions: { handleAction: true, ...telegramGatewayTestActions },
+    });
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
+      jsonResult({ ok: true, messageId: "tg-image-1" }),
+    );
+    const sessionKey = "agent:main:telegram:direct:chat-123";
+    const image = "https://example.com/image.png";
+
+    const { respond } = await runMessageActionRequest(
+      {
+        channel: "telegram",
+        action: "send",
+        params: { to: "chat-123", image },
+        sessionKey,
+        sessionId: "session-image",
+        agentId: "main",
+        idempotencyKey: "idem-source-image-alias",
+      },
+      {
+        internal: {
+          agentRuntimeIdentity: {
+            kind: "agentRuntime",
+            agentId: "main",
+            sessionKey,
+            messageActionContext: {
+              expiresAtMs: Date.now() + 60_000,
+              sessionId: "session-image",
+              sourceReplyFinal: true,
+              sourceReplyToolCallId: "message-image-call-1",
+              toolContext: {
+                currentChannelProvider: "telegram",
+                currentChannelId: "chat-123",
+                currentSourceTurnId: "channel-user:v1:telegram-image-message-1",
+              },
+            },
+          },
+        },
+      },
+    );
+
+    expect(firstRespondCall(respond)[0]).toBe(true);
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "send", params: { to: "chat-123", image } }),
+    );
+    expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey,
+        text: "",
+        mediaUrls: [image],
+        deliveryMirror: expect.objectContaining({
+          final: true,
+          toolCallId: "message-image-call-1",
+        }),
+      }),
+    );
+  });
+
   it("finalizes and mirrors a Telegram location-only send source reply", async () => {
     const telegramPlugin: ChannelPlugin = {
       id: "telegram",

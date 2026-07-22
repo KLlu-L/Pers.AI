@@ -396,6 +396,7 @@ export async function mirrorDeliveredSourceReplyToTranscript(
         "media",
         "path",
         "filePath",
+        "image",
         "fileUrl",
       ]),
       mediaUrls: readStringArray(params.actionParams.mediaUrls),
