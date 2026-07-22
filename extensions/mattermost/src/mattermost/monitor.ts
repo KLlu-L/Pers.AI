@@ -497,7 +497,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
             onDeliverySettled: deliveryBarrier.markDeliverySettled,
             humanDelay: resolveHumanDelayConfig(cfg, route.agentId),
             deliver: async (payload: ReplyPayload) => {
-              await deliverMattermostReplyPayload({
+              const result = await deliverMattermostReplyPayload({
                 core,
                 cfg,
                 payload,
@@ -514,7 +514,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
                 sendMessage: sendMessageMattermost,
                 onDmChannelResolution: deliveryBarrier.trackDmChannelResolution,
               });
-              runtime.log?.(`delivered button-click reply to ${to}`);
+              if (result.visibleReplySent) {
+                runtime.log?.(`delivered button-click reply to ${to}`);
+              }
+              return result;
             },
             onError: (err, info) => {
               runtime.error?.(`mattermost button-click ${info.kind} reply failed: ${String(err)}`);
@@ -706,10 +709,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
             if (trimmedPayload.text) {
               capturedTexts.push(trimmedPayload.text);
             }
-            return;
+            return { visibleReplySent: false };
           }
 
-          await deliverMattermostReplyPayload({
+          return await deliverMattermostReplyPayload({
             core,
             cfg,
             payload: trimmedPayload,
@@ -1571,7 +1574,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
             });
           }
         };
-        await deliverMattermostReplyWithDraftPreview({
+        const result = await deliverMattermostReplyWithDraftPreview({
           payload: payloadEntry,
           info,
           kind,
@@ -1598,7 +1601,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
                       : finalTextResolution.text,
                 }
               : payloadToDeliver;
-            const outcome = await deliverMattermostReplyPayload({
+            const payloadResult = await deliverMattermostReplyPayload({
               core,
               cfg,
               payload: resolvedPayload,
@@ -1617,15 +1620,18 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
             });
             // Record only on a visible send so threads we merely observed
             // (reasoning-only/empty/suppressed) do not auto-engage later.
-            if (outcome === "text" || outcome === "media") {
+            if (payloadResult.outcome === "text" || payloadResult.outcome === "media") {
               markThreadParticipation();
-            } else if (outcome === "empty" && finalTextResolution?.kind === "already-delivered") {
+            } else if (
+              payloadResult.outcome === "empty" &&
+              finalTextResolution?.kind === "already-delivered"
+            ) {
               // The terminal payload confirms the already-published assistant block as
               // the visible final reply even though this delivery has no remaining text.
               markThreadParticipation();
             }
             const deliveryLog = formatMattermostFinalDeliveryOutcomeLog({
-              outcome,
+              outcome: payloadResult.outcome,
               payload: resolvedPayload,
               to,
               accountId: account.accountId,
@@ -1634,11 +1640,13 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
             if (deliveryLog) {
               runtime.log?.(deliveryLog);
             }
+            return payloadResult;
           },
         });
         if (info.kind === "final") {
           progressDraft.markFinalReplyDelivered();
         }
+        return result;
       },
       onError: (err, info) => {
         runtime.error?.(`mattermost ${info.kind} reply failed: ${String(err)}`);

@@ -903,7 +903,7 @@ async function handleSlashCommandAsync(params: {
       onDeliverySettled: deliveryBarrier.markDeliverySettled,
       humanDelay,
       deliver: async (payload: ReplyPayload) => {
-        await deliverMattermostReplyPayload({
+        const result = await deliverMattermostReplyPayload({
           core,
           cfg,
           payload,
@@ -915,7 +915,8 @@ async function handleSlashCommandAsync(params: {
           sendMessage: sendMessageMattermost,
           onDmChannelResolution: deliveryBarrier.trackDmChannelResolution,
         });
-        runtime.log?.(`delivered slash reply to ${to}`);
+        runtime.log?.(`mattermost slash reply outcome=${result.outcome} to=${to}`);
+        return result;
       },
       onError: (err, info) => {
         runtime.error?.(
