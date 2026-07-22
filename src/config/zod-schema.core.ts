@@ -442,6 +442,7 @@ const BUILT_IN_MODEL_PROVIDER_OVERLAY_IDS = new Set([
   "gmicloud",
   "google",
   "google-antigravity",
+  "google-antigravity-cli",
   "google-gemini-cli",
   "google-vertex",
   "groq",
