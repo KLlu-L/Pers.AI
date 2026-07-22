@@ -39,6 +39,7 @@ import {
   detectInferenceBackends,
   type InferenceBackendKind,
 } from "../commands/onboard-inference.js";
+import { applyConfigEnvVars } from "../config/config-env-vars.js";
 import { createMergePatch } from "../config/io.write-prepare.js";
 import { applyAutoLocalModelLean } from "../config/local-model-lean-auto.js";
 import { applyMergePatch } from "../config/merge-patch.js";
@@ -3404,6 +3405,12 @@ async function runSetupInferenceTest(params: {
   const timeoutMs = deps.timeoutMs ?? SETUP_INFERENCE_TEST_TIMEOUT_MS;
   const started = Date.now();
   let successfulAuth: AgentExecutionAuthBinding | undefined;
+  // Surface the candidate config's `env` section (e.g. GOOGLE_CLOUD_PROJECT /
+  // GOOGLE_CLOUD_LOCATION for Vertex ADC) to the in-process probe, matching how the
+  // gateway applies config env at startup. Snapshot and restore around the probe so
+  // later onboarding steps see the original environment.
+  const probeEnvSnapshot = { ...process.env };
+  applyConfigEnvVars(plan.config, process.env);
   try {
     if (plan.runner === "cli") {
       const unsupportedError = resolveToolFreeCliSetupError(plan);
@@ -3542,6 +3549,13 @@ async function runSetupInferenceTest(params: {
       status: mapFailoverReasonToSetupStatus(described.reason),
       error: described.message,
     };
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in probeEnvSnapshot)) {
+        delete process.env[key];
+      }
+    }
+    Object.assign(process.env, probeEnvSnapshot);
   }
 }
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
