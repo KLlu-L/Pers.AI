@@ -58,8 +58,13 @@ function portableAgent(agent: AgentConfig, avatar: string | undefined): ClawMani
     ...(avatar ? { avatar } : {}),
   };
   const tools = {
+    ...(agent.tools?.profile ? { profile: agent.tools.profile } : {}),
     ...(agent.tools?.allow?.length ? { allow: agent.tools.allow } : {}),
+    ...(agent.tools?.alsoAllow?.length ? { alsoAllow: agent.tools.alsoAllow } : {}),
     ...(agent.tools?.deny?.length ? { deny: agent.tools.deny } : {}),
+    ...(agent.tools?.fs?.workspaceOnly !== undefined
+      ? { fs: { workspaceOnly: agent.tools.fs.workspaceOnly } }
+      : {}),
   };
   return {
     id: agent.id,
@@ -81,6 +86,25 @@ function portableAgent(agent: AgentConfig, avatar: string | undefined): ClawMani
         }
       : {}),
     ...(Object.keys(tools).length > 0 ? { tools } : {}),
+    ...(agent.memory?.search
+      ? {
+          memory: {
+            search: {
+              ...(agent.memory.search.enabled !== undefined
+                ? { enabled: agent.memory.search.enabled }
+                : {}),
+              ...(agent.memory.search.rememberAcrossConversations !== undefined
+                ? {
+                    rememberAcrossConversations: agent.memory.search.rememberAcrossConversations,
+                  }
+                : {}),
+              ...(agent.memory.search.sources?.length
+                ? { sources: agent.memory.search.sources }
+                : {}),
+            },
+          },
+        }
+      : {}),
     ...(agent.heartbeat
       ? {
           heartbeat: {

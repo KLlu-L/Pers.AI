@@ -42,7 +42,19 @@ async function installedFixture(
       id: "worker",
       name: "Worker",
       ...(options.avatar ? { identity: { avatar: options.avatar } } : {}),
-      tools: { deny: ["exec"] },
+      tools: {
+        profile: "coding",
+        alsoAllow: ["cron"],
+        deny: ["exec"],
+        fs: { workspaceOnly: true },
+      },
+      memory: {
+        search: {
+          enabled: true,
+          rememberAcrossConversations: true,
+          sources: ["memory", "sessions"],
+        },
+      },
     },
     workspace: {
       bootstrapFiles: { "SOUL.md": { source: "source/SOUL.md" } },
@@ -148,6 +160,17 @@ async function installedFixture(
 describe("exportClawAgent", () => {
   it("writes a grouped package from one installed agent", async () => {
     const fixture = await installedFixture({ withPackage: true });
+    expect(fixture.plan.agent.config.memory?.search).toEqual({
+      enabled: true,
+      rememberAcrossConversations: true,
+      sources: ["memory", "sessions"],
+    });
+    expect(fixture.config.agents?.entries?.worker?.memory?.search).toEqual({
+      enabled: true,
+      rememberAcrossConversations: true,
+      sources: ["memory", "sessions"],
+    });
+    expect(fixture.config.agents?.entries?.worker).not.toHaveProperty("memorySearch");
     fixture.config.mcp!.servers!.docs!.env = {
       DOCS_TOKEN: "resolved-secret-must-not-be-exported",
     };
@@ -166,7 +189,23 @@ describe("exportClawAgent", () => {
       agentId: "worker",
       manifest: {
         schemaVersion: 1,
-        agent: { id: "worker", name: "Worker", tools: { deny: ["exec"] } },
+        agent: {
+          id: "worker",
+          name: "Worker",
+          tools: {
+            profile: "coding",
+            alsoAllow: ["cron"],
+            deny: ["exec"],
+            fs: { workspaceOnly: true },
+          },
+          memory: {
+            search: {
+              enabled: true,
+              rememberAcrossConversations: true,
+              sources: ["memory", "sessions"],
+            },
+          },
+        },
         workspace: {
           bootstrapFiles: { "SOUL.md": { source: "workspace/SOUL.md" } },
           files: [{ source: "workspace/reference/policy.md", path: "reference/policy.md" }],
