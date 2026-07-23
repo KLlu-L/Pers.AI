@@ -485,6 +485,7 @@ enum class GatewayMethod(
   BoardAction("board.action"),
   SessionsObserverAsk("sessions.observer.ask"),
   SessionsObserverVisibility("sessions.observer.visibility"),
+  Ready("ready"),
 }
 
 enum class GatewayEvent(
