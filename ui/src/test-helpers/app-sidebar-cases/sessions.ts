@@ -23,6 +23,87 @@ import {
 import { waitForFast } from "../wait-for.ts";
 import "../../components/app-sidebar.ts";
 
+describe("AppSidebar session indicators", () => {
+  it("keeps one leading slot across neutral, running, open, and merged states", async () => {
+    const keys = [
+      "agent:main:plain",
+      "agent:main:status-running",
+      "agent:main:open-pr",
+      "agent:main:merged-pr",
+    ];
+    const sessions = createSessionsHarness("main", keys);
+    const result = sessions.sessions.state.result;
+    if (!result) {
+      throw new Error("expected session list");
+    }
+    for (const row of result.sessions) {
+      if (row.key === keys[1]) {
+        row.status = "running";
+      } else if (row.key === keys[2] || row.key === keys[3]) {
+        row.worktree = {
+          id: `wt-${row.key}`,
+          branch: row.key.endsWith("open-pr") ? "feature/open" : "feature/merged",
+          repoRoot: "/repo",
+        };
+      }
+    }
+    const request = vi.fn((_method: string, params: { sessionKey: string }) =>
+      Promise.resolve({
+        pullRequests: [
+          {
+            number: 1,
+            owner: "openclaw",
+            repo: "openclaw",
+            branch: "feature/test",
+            title: "Test",
+            url: "https://example.test/pr/1",
+            state: params.sessionKey.endsWith("open-pr") ? "open" : "merged",
+          },
+        ],
+        rateLimited: false,
+      }),
+    );
+    const gatewayHarness = createGatewayHarness({ request } as unknown as GatewayBrowserClient);
+    gatewayHarness.publish({
+      hello: {
+        features: { methods: ["controlUi.sessionPullRequests"] },
+      } as ApplicationGatewaySnapshot["hello"],
+    });
+    const { sidebar } = await mountSidebar(gatewayHarness.gateway, sessions.sessions);
+    sidebar.connected = true;
+    await sidebar.updateComplete;
+
+    await waitForFast(() => {
+      expect(sidebar.querySelector('[data-session-pr-state="open"]')).not.toBeNull();
+      expect(sidebar.querySelector('[data-session-pr-state="merged"]')).not.toBeNull();
+    });
+    for (const key of keys) {
+      expect(
+        sidebar.querySelector(`[data-session-key="${key}"] .sidebar-session-indicator`),
+      ).not.toBeNull();
+    }
+    expect(
+      sidebar.querySelector(`[data-session-key="${keys[0]}"] .sidebar-session-indicator__dot`),
+    ).not.toBeNull();
+    expect(
+      sidebar.querySelector(`[data-session-key="${keys[1]}"] .session-run-spinner`),
+    ).not.toBeNull();
+
+    const openPullRequestRow = result.sessions.find((row) => row.key === keys[2]);
+    if (!openPullRequestRow) {
+      throw new Error("expected open PR session");
+    }
+    openPullRequestRow.worktree = undefined;
+    sessions.publishList({ result });
+    await waitForFast(() => {
+      expect(sidebar.querySelector('[data-session-pr-state="open"]')).toBeNull();
+      expect(
+        sidebar.querySelector(`[data-session-key="${keys[2]}"] .sidebar-session-indicator__dot`),
+      ).not.toBeNull();
+    });
+  });
+});
+
 describe("AppSidebar session pagination", () => {
   it("does not show pagination controls at the ten-session boundary", async () => {
     const keys = [
@@ -225,8 +306,8 @@ describe("AppSidebar session source lifecycle", () => {
       createSessions("first", ["first-a", "first-b"]),
     );
 
-    expect(Object.keys(sidebar.sessionRowsByAgent)).toEqual(["first"]);
-    expect([...sidebar.sessionCreatedOrder]).toEqual([
+    expect(Object.keys(sidebar.sessionData.sessionRowsByAgent)).toEqual(["first"]);
+    expect([...sidebar.sessionData.sessionCreatedOrder]).toEqual([
       ["first-a", 0],
       ["first-b", 1],
     ]);
@@ -235,13 +316,13 @@ describe("AppSidebar session source lifecycle", () => {
     provider.setContext(createContext(gateway, createSessions("second", ["second-b", "second-a"])));
     await sidebar.updateComplete;
 
-    expect(Object.keys(sidebar.sessionRowsByAgent)).toEqual(["second"]);
-    expect([...sidebar.sessionCreatedOrder]).toEqual([
+    expect(Object.keys(sidebar.sessionData.sessionRowsByAgent)).toEqual(["second"]);
+    expect([...sidebar.sessionData.sessionCreatedOrder]).toEqual([
       ["second-b", 0],
       ["second-a", 1],
     ]);
-    expect(sidebar.sessionsAgentId).toBe("second");
-    expect(sidebar.sessionsResult?.sessions.map((row) => row.key)).toEqual([
+    expect(sidebar.sessionData.sessionsAgentId).toBe("second");
+    expect(sidebar.sessionData.sessionsResult?.sessions.map((row) => row.key)).toEqual([
       "second-b",
       "second-a",
     ]);
@@ -252,32 +333,38 @@ describe("AppSidebar session source lifecycle", () => {
     const gateway = createGatewayHarness(client);
     const sessions = createSessionsHarness("main", ["main-a", "main-b"]);
     const { sidebar } = await mountSidebar(gateway.gateway, sessions.sessions);
-    const cachedResult = sidebar.sessionsResult;
+    const cachedResult = sidebar.sessionData.sessionsResult;
 
     gateway.publish({ connected: false, reconnecting: true });
     sessions.publish({ result: null, agentId: null, loading: false });
     await sidebar.updateComplete;
 
-    expect(sidebar.sessionsResult).toBe(cachedResult);
-    expect(sidebar.sessionsAgentId).toBe("main");
-    expect(Object.keys(sidebar.sessionRowsByAgent)).toEqual(["main"]);
-    expect([...sidebar.sessionCreatedOrder.keys()]).toEqual(["main-a", "main-b"]);
+    expect(sidebar.sessionData.sessionsResult).toBe(cachedResult);
+    expect(sidebar.sessionData.sessionsAgentId).toBe("main");
+    expect(Object.keys(sidebar.sessionData.sessionRowsByAgent)).toEqual(["main"]);
+    expect([...sidebar.sessionData.sessionCreatedOrder.keys()]).toEqual(["main-a", "main-b"]);
 
     gateway.publish({ connected: true, reconnecting: false });
     const partial = createSessionState("main", ["main-a"]);
     sessions.publish({ result: partial.result, agentId: partial.agentId });
     await sidebar.updateComplete;
 
-    expect(sidebar.sessionsResult).toBe(cachedResult);
-    expect(sidebar.sessionsResult?.sessions.map((row) => row.key)).toEqual(["main-a", "main-b"]);
-    expect(sidebar.sessionRowsByAgent.main?.map((row) => row.key)).toEqual(["main-a", "main-b"]);
+    expect(sidebar.sessionData.sessionsResult).toBe(cachedResult);
+    expect(sidebar.sessionData.sessionsResult?.sessions.map((row) => row.key)).toEqual([
+      "main-a",
+      "main-b",
+    ]);
+    expect(sidebar.sessionData.sessionRowsByAgent.main?.map((row) => row.key)).toEqual([
+      "main-a",
+      "main-b",
+    ]);
 
     const refreshed = createSessionState("main", ["main-c"]);
     sessions.publishList({ result: refreshed.result, agentId: refreshed.agentId });
     await sidebar.updateComplete;
 
-    expect(sidebar.sessionsResult?.sessions.map((row) => row.key)).toEqual(["main-c"]);
-    expect(sidebar.sessionsAgentId).toBe("main");
+    expect(sidebar.sessionData.sessionsResult?.sessions.map((row) => row.key)).toEqual(["main-c"]);
+    expect(sidebar.sessionData.sessionsAgentId).toBe("main");
   });
 
   it("clears every cached session view when the Gateway client is replaced", async () => {
@@ -293,10 +380,10 @@ describe("AppSidebar session source lifecycle", () => {
     });
     await sidebar.updateComplete;
 
-    expect(sidebar.sessionsResult).toBeNull();
-    expect(sidebar.sessionsAgentId).toBeNull();
-    expect(sidebar.sessionRowsByAgent).toEqual({});
-    expect(sidebar.sessionCreatedOrder.size).toBe(0);
+    expect(sidebar.sessionData.sessionsResult).toBeNull();
+    expect(sidebar.sessionData.sessionsAgentId).toBeNull();
+    expect(sidebar.sessionData.sessionRowsByAgent).toEqual({});
+    expect(sidebar.sessionData.sessionCreatedOrder.size).toBe(0);
   });
 
   it("clears every cached session view when the Gateway source is replaced", async () => {
@@ -309,10 +396,10 @@ describe("AppSidebar session source lifecycle", () => {
     provider.setContext(createContext(replacementGateway.gateway, sessions.sessions));
     await sidebar.updateComplete;
 
-    expect(sidebar.sessionsResult).toBeNull();
-    expect(sidebar.sessionsAgentId).toBeNull();
-    expect(sidebar.sessionRowsByAgent).toEqual({});
-    expect(sidebar.sessionCreatedOrder.size).toBe(0);
+    expect(sidebar.sessionData.sessionsResult).toBeNull();
+    expect(sidebar.sessionData.sessionsAgentId).toBeNull();
+    expect(sidebar.sessionData.sessionRowsByAgent).toEqual({});
+    expect(sidebar.sessionData.sessionCreatedOrder.size).toBe(0);
   });
 });
 
@@ -354,7 +441,8 @@ describe("AppSidebar session accessibility", () => {
     expect(row?.hasAttribute("aria-label")).toBe(false);
     expect(link?.hasAttribute("aria-label")).toBe(false);
     expect(link?.getAttribute("aria-current")).toBe("page");
-    expect(link?.firstElementChild?.classList.contains("sidebar-recent-session__text")).toBe(true);
+    expect(link?.firstElementChild?.classList.contains("sidebar-session-indicator")).toBe(true);
+    expect(link?.children[1]?.classList.contains("sidebar-recent-session__text")).toBe(true);
     expect(link?.querySelector(".sidebar-recent-session__name")?.textContent).toBe(
       "Quarterly launch plan",
     );
