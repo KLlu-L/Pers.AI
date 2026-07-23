@@ -25,6 +25,17 @@ describe("resolveSqliteTargetFromSessionStorePath", () => {
     });
   });
 
+  it("preserves the shipped basename-matches-agent derivation", () => {
+    const storePath = path.join("tmp", "stores", "ops.json");
+
+    expect(resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path).toBe(
+      path.resolve("tmp", "stores", "ops.sqlite"),
+    );
+    expect(resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "ops" }).path).toBe(
+      path.resolve("tmp", "stores", "ops.sqlite"),
+    );
+  });
+
   it("keeps shared custom sessions.json targets distinct by agent", () => {
     const storePath = path.join("tmp", "stores", "sessions.json");
 

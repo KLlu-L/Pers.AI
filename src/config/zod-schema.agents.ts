@@ -17,6 +17,17 @@ export const AgentsSchema = z
       .optional(),
   })
   .strict()
+  .superRefine((value, ctx) => {
+    const agents = Object.values(value.entries ?? {});
+    const defaultCount = agents.filter((agent) => agent.default === true).length;
+    if (defaultCount !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["entries"],
+        message: `agents.entries must contain exactly one default=true entry (found ${defaultCount})`,
+      });
+    }
+  })
   .optional();
 
 const BindingMatchSchema = z

@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { listAgentEntries, toAgentEntriesRecord } from "../agents/agent-scope-config.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
@@ -44,7 +46,7 @@ function expectAuditRecord(
 }
 
 const mockConfig = vi.hoisted(() => {
-  const initial = {};
+  const initial = { agents: { entries: { main: { default: true } } } };
   const state = {
     path: "/tmp/openclaw.json",
     exists: true,
@@ -74,19 +76,25 @@ const mockConfig = vi.hoisted(() => {
     reset() {
       state.path = "/tmp/openclaw.json";
       state.exists = true;
-      state.config = {};
+      state.config = { agents: { entries: { main: { default: true } } } };
       state.hash = "mock-hash-0";
     },
     missing(pathLocal: string) {
       state.path = pathLocal;
       state.exists = false;
-      state.config = {};
+      state.config = { agents: { entries: { main: { default: true } } } };
       state.hash = undefined;
     },
     currentConfig() {
       return cloneConfig();
     },
     setConfig(config: TestConfig) {
+      const agents = (config.agents ?? {}) as Record<string, unknown>;
+      const roster = listAgentEntries(config as OpenClawConfig);
+      config.agents = {
+        ...agents,
+        entries: roster.length > 0 ? toAgentEntriesRecord(roster) : { main: { default: true } },
+      };
       state.config = structuredClone(config);
     },
     readConfigFileSnapshot: vi.fn(async () => snapshot()),
@@ -447,7 +455,7 @@ describe("parseSystemAgentOperation", () => {
         defaults: {
           model: { primary: "anthropic/claude-sonnet-4-6", fallbacks: ["openai/gpt-5.2"] },
         },
-        list: [{ id: "main", default: true, workspace: "/tmp/main" }],
+        entries: { main: { default: true, workspace: "/tmp/main" } },
       },
       gateway: { port: 18789 },
       models: { providers: { openai: { baseUrl: "https://api.openai.com/v1" } } },
@@ -505,10 +513,10 @@ describe("parseSystemAgentOperation", () => {
               ...requireRecord(requireRecord(current.agents, "agents").defaults, "defaults"),
               models: { "google/unrelated": { agentRuntime: { id: "openclaw" } } },
             },
-            list: [
-              { id: "main", default: true, workspace: "/tmp/main" },
-              { id: "work", workspace: "/tmp/work" },
-            ],
+            entries: {
+              main: { default: true, workspace: "/tmp/main" },
+              work: { workspace: "/tmp/work" },
+            },
           },
           channels: { telegram: { enabled: true } },
         });
@@ -552,10 +560,10 @@ describe("parseSystemAgentOperation", () => {
     expect(
       requireRecord(requireRecord(persisted.agents, "agents").defaults, "defaults").model,
     ).toEqual({ primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.2"] });
-    expect(requireRecord(persisted.agents, "agents").list).toEqual([
-      { id: "main", default: true, workspace: "/tmp/main" },
-      { id: "work", workspace: "/tmp/work" },
-    ]);
+    expect(requireRecord(persisted.agents, "agents").entries).toEqual({
+      main: { default: true, workspace: "/tmp/main" },
+      work: { workspace: "/tmp/work" },
+    });
     expect(requireRecord(persisted.auth, "auth").profiles).toEqual({
       "google:other": { provider: "google", mode: "api_key" },
     });
@@ -596,35 +604,14 @@ describe("parseSystemAgentOperation", () => {
       initial: {
         agents: {
           defaults: { model: { primary: "anthropic/claude-sonnet-4-6" } },
-          list: [{ id: "main", default: true }, { id: "work" }],
+          entries: { main: { default: true }, work: {} },
         },
       },
       change: (config: TestConfig) => {
         const next = structuredClone(config);
-        const list = requireRecord(next.agents, "agents").list as Array<{
-          id: string;
-          default?: boolean;
-        }>;
-        delete list[0]?.default;
-        list[1]!.default = true;
-        return next;
-      },
-    },
-    {
-      field: "default marker",
-      initial: {
-        agents: {
-          defaults: { model: { primary: "anthropic/claude-sonnet-4-6" } },
-          list: [{ id: "main", default: true }, { id: "work" }],
-        },
-      },
-      change: (config: TestConfig) => {
-        const next = structuredClone(config);
-        const list = requireRecord(next.agents, "agents").list as Array<{
-          id: string;
-          default?: boolean;
-        }>;
-        delete list[0]?.default;
+        const entries = requireRecord(requireRecord(next.agents, "agents").entries, "entries");
+        delete requireRecord(entries.main, "main").default;
+        requireRecord(entries.work, "work").default = true;
         return next;
       },
     },
@@ -951,8 +938,8 @@ describe("parseSystemAgentOperation", () => {
       expect(requireRecord(agents.defaults, "defaults").model).toEqual({
         primary: "anthropic/global-default",
       });
-      const entries = agents.entries as Record<string, { model: unknown }>;
-      expect(entries.work?.model).toEqual({
+      const work = listAgentEntries(config as OpenClawConfig).find((entry) => entry.id === "work");
+      expect(work?.model).toEqual({
         primary: "openai/gpt-5.5",
       });
       return { ok: true as const, modelRef: "openai/gpt-5.5", latencyMs: 9 };
@@ -968,8 +955,10 @@ describe("parseSystemAgentOperation", () => {
     expect(requireRecord(agents.defaults, "defaults").model).toEqual({
       primary: "anthropic/global-default",
     });
-    const entries = agents.entries as Record<string, { model: unknown }>;
-    expect(entries.work?.model).toEqual({
+    const work = listAgentEntries(mockConfig.currentConfig() as OpenClawConfig).find(
+      (entry) => entry.id === "work",
+    );
+    expect(work?.model).toEqual({
       primary: "openai/gpt-5.5",
     });
   });

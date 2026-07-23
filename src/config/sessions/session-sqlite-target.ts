@@ -1,5 +1,5 @@
 import path from "node:path";
-import { DEFAULT_AGENT_ID, normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 
 /** SQLite database target resolved from a legacy session store path. */
 type ResolvedSqliteStoreTarget = {
@@ -17,8 +17,10 @@ function resolveCustomStoreSqlitePath(params: {
   const sqliteBaseName =
     params.sqliteBaseName ?? (path.basename(resolved, path.extname(resolved)) || "openclaw-agent");
   const agentId = params.agentId ? normalizeAgentId(params.agentId) : undefined;
+  // Shipped stores use the unsuffixed name for main and basename-matching owners.
+  // Preserve that byte-for-byte on-disk contract; suffix only the remaining agents.
   const sqliteName =
-    agentId && agentId !== DEFAULT_AGENT_ID && normalizeAgentId(sqliteBaseName) !== agentId
+    agentId && agentId !== "main" && normalizeAgentId(sqliteBaseName) !== agentId
       ? `${sqliteBaseName}.${agentId}`
       : sqliteBaseName;
   return path.join(sessionsDir, `${sqliteName}.sqlite`);

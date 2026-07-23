@@ -19,6 +19,7 @@ import {
 import { resolveModelAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
 import {
   listAgentIds,
+  listAgentEntries,
   resolveAgentConfig,
   resolveAgentEffectiveModelPrimary,
   resolveAgentModelFallbacksOverride,
@@ -1232,7 +1233,7 @@ export function listAgentsForGateway(
 } {
   const basic = listGatewayAgentsBasic(cfg);
   const configuredById = new Map<string, { identity?: GatewayAgentRow["identity"] }>();
-  for (const entry of cfg.agents?.list ?? []) {
+  for (const entry of listAgentEntries(cfg)) {
     if (!entry?.id) {
       continue;
     }
@@ -1554,7 +1555,6 @@ export function resolveGatewaySessionStoreTargetWithStore(params: {
     readOnly: params.readOnly,
     initialStore: params.store,
   });
-
   if (canonicalKey === "global" || canonicalKey === "unknown") {
     const storeKeys = key && key !== canonicalKey ? [canonicalKey, key] : [key];
     return { agentId, storePath, canonicalKey, storeKeys, store };

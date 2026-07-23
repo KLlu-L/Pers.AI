@@ -1,14 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  listAgentEntries,
+  resolveAgentEntry,
+  toAgentEntriesRecord,
+} from "../agents/agent-scope-config.js";
 import * as configModule from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { projectDefaultInferenceRoute } from "./inference-route.js";
+import { projectDefaultInferenceRoute as projectDefaultInferenceRouteImpl } from "./inference-route.js";
 
 type ConfigSnapshot = {
   exists: boolean;
   valid: boolean;
   path: string;
   hash: string | null;
+  parsed: unknown;
+  sourceConfigBeforeMigrations?: OpenClawConfig;
   config: OpenClawConfig;
   sourceConfig: OpenClawConfig;
   runtimeConfig?: OpenClawConfig;
@@ -44,6 +51,17 @@ const mocks = vi.hoisted(() => ({
   ensureGatewayService: vi.fn(),
   refreshPluginRegistry: vi.fn(),
   updateExecApprovals: vi.fn(),
+  ensureOnboardingAgent: vi.fn(),
+  verifySetupInferenceConfig: vi.fn(),
+}));
+
+vi.mock("../commands/onboard-agent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/onboard-agent.js")>()),
+  ensureOnboardingAgent: mocks.ensureOnboardingAgent,
+}));
+
+vi.mock("./setup-inference.js", () => ({
+  verifySetupInferenceConfig: mocks.verifySetupInferenceConfig,
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -99,7 +117,7 @@ vi.mock("../infra/exec-approvals.js", () => ({
 vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/agent-scope.js")>()),
   resolveAgentDir: (config: OpenClawConfig, agentId: string) =>
-    config.agents?.entries?.[agentId]?.agentDir ?? `/agents/${agentId}`,
+    resolveAgentEntry(config, agentId)?.agentDir ?? `/agents/${agentId}`,
 }));
 
 import { applySystemAgentModelSelection, applySystemAgentSetup } from "./setup-apply.js";
@@ -111,16 +129,47 @@ const runtime: RuntimeEnv = {
 };
 
 function snapshot(hash: string | null, config: OpenClawConfig): ConfigSnapshot {
+  const canonicalConfig = withMainRoster(config);
   return {
     exists: hash !== null,
     valid: true,
     path: "/tmp/openclaw.json",
     hash,
-    config,
-    sourceConfig: config,
-    runtimeConfig: config,
+    parsed: structuredClone(config),
+    config: canonicalConfig,
+    sourceConfig: canonicalConfig,
+    runtimeConfig: canonicalConfig,
     issues: [],
   };
+}
+
+function withMainRoster(config: OpenClawConfig): OpenClawConfig {
+  const roster = listAgentEntries(config);
+  if (roster.length > 0) {
+    if (roster.filter((agent) => agent.default === true).length === 1) {
+      return config;
+    }
+    const nextRoster = structuredClone(roster);
+    for (const entry of nextRoster) {
+      delete entry.default;
+    }
+    nextRoster[0]!.default = true;
+    return {
+      ...config,
+      agents: {
+        ...config.agents,
+        entries: toAgentEntriesRecord(nextRoster),
+      },
+    };
+  }
+  return {
+    ...config,
+    agents: { ...config.agents, entries: { main: { default: true } } },
+  };
+}
+
+async function projectDefaultInferenceRoute(config: OpenClawConfig) {
+  return await projectDefaultInferenceRouteImpl(withMainRoster(config));
 }
 
 function codexPluginMetadataSnapshot(homeScope: "agent" | "user") {
@@ -218,7 +267,12 @@ describe("applySystemAgentModelSelection", () => {
 
   it("pins the verified credential without creating a global visibility map", async () => {
     const result = await applySystemAgentModelSelection({
-      config: { agents: { defaults: { model: "openai/gpt-5.5" } } },
+      config: {
+        agents: {
+          defaults: { model: "openai/gpt-5.5" },
+          entries: { main: { default: true } },
+        },
+      },
       model: "openai/gpt-5.5",
       authProfileId: "openai:verified",
     });
@@ -233,20 +287,36 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     vi.resetAllMocks();
     mocks.events.length = 0;
     const config: OpenClawConfig = {
-      agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
+      agents: {
+        defaults: { model: { primary: "openai/gpt-5.5" } },
+        entries: { main: { default: true } },
+      },
     };
     mocks.state.initialSnapshot = snapshot("probe", config);
     mocks.state.commitConfig = structuredClone(config);
     mocks.state.commitSnapshot = snapshot("probe", config);
     mocks.state.commitPreviousHash = "probe";
     mocks.state.persistedConfig = undefined;
+    mocks.ensureOnboardingAgent.mockImplementation(async ({ config: current, name, workspace }) => {
+      const id = name === "Research Buddy" ? "research-buddy" : name.toLowerCase();
+      const next = {
+        ...current,
+        agents: {
+          ...current.agents,
+          entries: { [id]: { default: true, workspace, agentDir: `/agents/${id}` } },
+        },
+      };
+      mocks.state.persistedConfig = next;
+      return { config: next, agentId: id, bootstrapPending: true };
+    });
     mocks.readSnapshot.mockImplementation(async () => mocks.state.initialSnapshot);
     mocks.readVerifiedSnapshot.mockImplementation(async () => mocks.state.initialSnapshot);
     mocks.readVerifiedSnapshotWithPluginMetadata.mockImplementation(async () => ({
       snapshot: await mocks.readVerifiedSnapshot(),
     }));
     mocks.commit.mockImplementation(async (params: { transform: CommitTransform }) => {
-      const result = await params.transform(structuredClone(mocks.state.commitConfig), {
+      const currentConfig = structuredClone(mocks.state.commitConfig);
+      const result = await params.transform(withMainRoster(currentConfig), {
         previousHash: mocks.state.commitPreviousHash,
         snapshot: mocks.state.commitSnapshot,
         attempt: 0,
@@ -292,6 +362,11 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     mocks.ensureGatewayService.mockResolvedValue({ installDaemon: false });
     mocks.refreshPluginRegistry.mockResolvedValue(undefined);
     mocks.updateExecApprovals.mockResolvedValue(undefined);
+    mocks.verifySetupInferenceConfig.mockResolvedValue({
+      ok: true,
+      modelRef: "openai/gpt-5.5",
+      latencyMs: 1,
+    });
   });
 
   it.each([
@@ -307,11 +382,12 @@ describe("applySystemAgentSetup transaction boundaries", () => {
       ).rejects.toThrow("config changed while AI access was being tested");
 
       expect(mocks.commit).not.toHaveBeenCalled();
+      expect(mocks.state.persistedConfig).toBeUndefined();
       expect(mocks.ensureWorkspace).not.toHaveBeenCalled();
     },
   );
 
-  it("preserves fresh-setup behavior for an explicitly verified absent revision", async () => {
+  it("commits a fresh injected roster before provisioning its workspace", async () => {
     const absent = snapshot(null, {});
     mocks.state.initialSnapshot = absent;
     mocks.state.commitConfig = {};
@@ -323,8 +399,12 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     expect(result.configHashBefore).toBeNull();
     expect(result.bootstrapPending).toBe(true);
     expect(mocks.state.persistedConfig).toMatchObject({
-      agents: { defaults: { workspace: "/tmp/openclaw-workspace" } },
+      agents: {
+        defaults: { workspace: "/tmp/openclaw-workspace" },
+        entries: { main: { default: true } },
+      },
     });
+    expect(mocks.events).toEqual(["commit", "workspace"]);
   });
 
   it("does not mistake a proposal-created roster for an existing fleet", async () => {
@@ -338,14 +418,55 @@ describe("applySystemAgentSetup transaction boundaries", () => {
       baseParams({
         expectedConfigHash: null,
         workspace: "/tmp/requested-workspace",
-        configPatch: { agents: { entries: { main: {} } } },
+        configPatch: { agents: { entries: { main: { default: true } } } },
       }),
     );
 
     expect(mocks.state.persistedConfig?.agents).toMatchObject({
       defaults: { workspace: "/tmp/requested-workspace" },
-      entries: { main: {} },
+      entries: { main: { default: true } },
     });
+  });
+
+  it("configures the requested workspace for a persisted pre-roster config", async () => {
+    const authoredConfig: OpenClawConfig = {
+      agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
+    };
+    const preRosterSnapshot = snapshot("probe", authoredConfig);
+    mocks.state.initialSnapshot = preRosterSnapshot;
+    mocks.state.commitConfig = structuredClone(authoredConfig);
+    mocks.state.commitSnapshot = preRosterSnapshot;
+
+    await applySystemAgentSetup(baseParams({ workspace: "/tmp/requested-workspace" }));
+
+    expect(mocks.state.persistedConfig?.agents).toMatchObject({
+      defaults: {
+        model: { primary: "openai/gpt-5.5" },
+        workspace: "/tmp/requested-workspace",
+      },
+      entries: { main: { default: true } },
+    });
+  });
+
+  it("preserves fleet workspace ownership when the roster comes from an include", async () => {
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: { model: { primary: "openai/gpt-5.5" }, workspace: "/tmp/current-workspace" },
+        entries: { main: { default: true } },
+      },
+    };
+    const includedRosterSnapshot = {
+      ...snapshot("probe", config),
+      parsed: { agents: { $include: "./agents.json5" } },
+      sourceConfigBeforeMigrations: config,
+    };
+    mocks.state.initialSnapshot = includedRosterSnapshot;
+    mocks.state.commitConfig = structuredClone(config);
+    mocks.state.commitSnapshot = includedRosterSnapshot;
+
+    await applySystemAgentSetup(baseParams({ workspace: "/tmp/requested-workspace" }));
+
+    expect(mocks.state.persistedConfig?.agents?.defaults?.workspace).toBe("/tmp/current-workspace");
   });
 
   it("keeps the fleet workspace and provisions the configured default agent", async () => {
@@ -517,7 +638,6 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     expect(mocks.state.persistedConfig).toMatchObject({
       agents: {
         defaults: {
-          workspace: "/tmp/openclaw-workspace",
           maxConcurrent: 7,
           model: { primary: "openai/gpt-5.5" },
         },
@@ -633,12 +753,12 @@ describe("applySystemAgentSetup transaction boundaries", () => {
       return snapshot("persisted", mocks.state.persistedConfig ?? concurrent);
     });
     mocks.commit.mockImplementationOnce(async (params: { transform: CommitTransform }) => {
-      await params.transform(initial, {
+      await params.transform(withMainRoster(initial), {
         previousHash: "hash-1",
         snapshot: initialSnapshot,
         attempt: 0,
       });
-      const result = await params.transform(concurrent, {
+      const result = await params.transform(withMainRoster(concurrent), {
         previousHash: "hash-2",
         snapshot: concurrentSnapshot,
         attempt: 1,
@@ -660,7 +780,7 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     expect(mocks.configureGateway).toHaveBeenCalledTimes(2);
     expect(mocks.configureGateway).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        baseConfig: concurrent,
+        baseConfig: withMainRoster(concurrent),
         localPort: 19000,
         quickstartGateway: expect.objectContaining({ port: 19000, bind: "lan" }),
       }),
@@ -696,14 +816,15 @@ describe("applySystemAgentSetup transaction boundaries", () => {
       .mockResolvedValueOnce(initialSnapshot)
       .mockResolvedValueOnce(driftedSnapshot);
     mocks.commit.mockImplementationOnce(async (params: { transform: CommitTransform }) => {
-      const result = await params.transform(initial, {
+      const result = await params.transform(withMainRoster(initial), {
         previousHash: "probe",
         snapshot: initialSnapshot,
         attempt: 0,
       });
-      mocks.state.persistedConfig = drifted;
+      const persistedDrift = withMainRoster(drifted);
+      mocks.state.persistedConfig = persistedDrift;
       return {
-        nextConfig: drifted,
+        nextConfig: persistedDrift,
         path: "/tmp/openclaw.json",
         previousHash: "probe",
         persistedHash: "persisted",
@@ -735,13 +856,16 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     } satisfies OpenClawConfig;
     const initialSnapshot = {
       ...snapshot("probe", sourceConfig),
-      runtimeConfig: materializePluginDefaults(sourceConfig, pluginMetadataSnapshot),
+      runtimeConfig: materializePluginDefaults(
+        withMainRoster(sourceConfig),
+        pluginMetadataSnapshot,
+      ),
     };
     const persistedSnapshot = () => {
       const persisted = mocks.state.persistedConfig ?? sourceConfig;
       return {
         ...snapshot("persisted", persisted),
-        runtimeConfig: materializePluginDefaults(persisted, pluginMetadataSnapshot),
+        runtimeConfig: materializePluginDefaults(withMainRoster(persisted), pluginMetadataSnapshot),
       };
     };
     mocks.state.initialSnapshot = initialSnapshot;
@@ -776,7 +900,7 @@ describe("applySystemAgentSetup transaction boundaries", () => {
       const persisted = mocks.state.persistedConfig ?? sourceConfig;
       return {
         ...snapshot("persisted", persisted),
-        runtimeConfig: materializedConfig,
+        runtimeConfig: withMainRoster(materializedConfig),
       };
     };
     mocks.state.initialSnapshot = verifiedSnapshot;
@@ -791,7 +915,7 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     }));
     const validate = vi
       .spyOn(configModule, "validateConfigObjectWithPlugins")
-      .mockReturnValue({ ok: true, config: materializedConfig, warnings: [] });
+      .mockReturnValue({ ok: true, config: withMainRoster(materializedConfig), warnings: [] });
 
     try {
       await expect(
@@ -826,7 +950,7 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     );
     mocks.readVerifiedSnapshot.mockImplementation(async () => snapshot(currentHash, currentConfig));
     mocks.commit.mockImplementationOnce(async (params: { transform: CommitTransform }) => {
-      const result = await params.transform(currentConfig, {
+      const result = await params.transform(withMainRoster(currentConfig), {
         previousHash: currentHash,
         snapshot: snapshot(currentHash, currentConfig),
         attempt: 0,
@@ -877,15 +1001,27 @@ describe("applySystemAgentSetup transaction boundaries", () => {
       ...snapshot("probe", mocks.state.commitConfig),
       sourceConfig,
     };
-    const finalizeConfig = vi.fn((config: OpenClawConfig, source: OpenClawConfig) => ({
-      ...config,
-      plugins: source.plugins,
-    }));
+    const finalizeConfig = vi.fn((config: OpenClawConfig, source: OpenClawConfig) => {
+      const { list: _legacyList, ...agents } = config.agents ?? {};
+      return {
+        ...config,
+        agents: {
+          ...agents,
+          entries: { ops: { default: true, workspace: "/tmp/finalized-ops" } },
+        },
+        plugins: source.plugins,
+      };
+    });
 
     await applySystemAgentSetup(baseParams({ expectedConfigHash: "probe", finalizeConfig }));
 
     expect(finalizeConfig).toHaveBeenCalledWith(expect.any(Object), sourceConfig);
     expect(mocks.state.persistedConfig?.plugins).toEqual(sourceConfig.plugins);
+    expect(mocks.ensureWorkspace).toHaveBeenCalledWith(
+      "/tmp/finalized-ops",
+      runtime,
+      expect.objectContaining({ agentId: "ops" }),
+    );
   });
 
   it("returns visible post-commit workspace, approval, registry, and service failures", async () => {
