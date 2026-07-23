@@ -24,6 +24,18 @@ function laneBody(source: string, name: string): string {
   return nextLane < 0 ? rest : rest.slice(0, nextLane);
 }
 
+function functionBody(source: string, name: string): string {
+  const startMarker = `def ${name}`;
+  const start = source.indexOf(startMarker);
+  if (start < 0) {
+    throw new Error(`missing Fastfile function ${name}`);
+  }
+
+  const rest = source.slice(start + startMarker.length);
+  const nextFunction = rest.search(/\ndef /);
+  return nextFunction < 0 ? rest : rest.slice(0, nextFunction);
+}
+
 describe("iOS Fastlane release upload gates", () => {
   it("does not keep the old package release alias", () => {
     const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
@@ -77,11 +89,94 @@ describe("iOS Fastlane release upload gates", () => {
 
   it("validates the exported IPA before the sole TestFlight upload call", () => {
     const fastfile = readFastfile();
-    const validationCall = fastfile.indexOf("validate_app_store_ipa!(expected_ipa_path)");
+    const validationCall = fastfile.indexOf("expected_commit: context[:git_commit]");
     const uploadCall = fastfile.indexOf("upload_to_testflight(");
 
     expect(validationCall).toBeGreaterThanOrEqual(0);
     expect(uploadCall).toBeGreaterThan(validationCall);
+  });
+
+  it("finishes fallible local release work before mutating App Store metadata", () => {
+    const fastfile = readFastfile();
+    const releaseUpload = laneBody(fastfile, "release_upload");
+    const screenshots = releaseUpload.indexOf(
+      "screenshots(release_version: context[:version], build_number: context[:build_number])",
+    );
+    const sourceCheck = releaseUpload.indexOf("verify_apple_release_source!(release_sha)");
+    const build = releaseUpload.indexOf("build = build_app_store_release(context)");
+    const metadata = releaseUpload.indexOf("metadata(release_version: context[:short_version])");
+
+    expect(screenshots).toBeGreaterThanOrEqual(0);
+    expect(sourceCheck).toBeGreaterThan(screenshots);
+    expect(build).toBeGreaterThan(sourceCheck);
+    expect(metadata).toBeGreaterThan(build);
+  });
+
+  it("fails from authoritative Xcode results and keeps successful bundles outside screenshots", () => {
+    const fastfile = readFastfile();
+    const screenshots = laneBody(fastfile, "screenshots");
+    const verifier = functionBody(fastfile, "verify_snapshot_test_result!");
+
+    expect(screenshots).toContain("snapshot_devices.each_with_index");
+    expect(screenshots).toContain(
+      'only_testing: ["OpenClawUITests/OpenClawSnapshotUITests/testConnectedGatewayTabs"]',
+    );
+    expect(screenshots).toContain("result_bundle: true");
+    expect(screenshots).toContain("number_of_retries: 0");
+    expect(screenshots).toContain("stop_after_first_error: true");
+    expect(screenshots).toContain("verify_snapshot_test_result!(result_bundle_path, device)");
+    expect(screenshots).toContain(
+      'result_bundle_archive_directory = File.join(ios_root, "build", "SnapshotTestResults")',
+    );
+    expect(screenshots.indexOf("verify_snapshot_test_result!")).toBeLessThan(
+      screenshots.indexOf("FileUtils.mv(result_bundle_path, archived_result_bundle_path)"),
+    );
+    expect(
+      screenshots.indexOf("FileUtils.mv(result_bundle_path, archived_result_bundle_path)"),
+    ).toBeLessThan(
+      screenshots.indexOf('FileUtils.rm_rf(File.join(output_directory, "test_output"))'),
+    );
+    expect(verifier).toContain('"xcresulttool"');
+    expect(verifier).toContain('summary.fetch("failedTests")');
+    expect(verifier).toContain("UI.test_failure!");
+  });
+
+  it("preserves caller-pinned Swift tools in archive build PATH", () => {
+    const fastfile = readFastfile();
+    const pathBuilder = functionBody(fastfile, "xcodebuild_shell_join");
+    const callerPath = 'ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)';
+
+    expect(pathBuilder).toContain(callerPath);
+    expect(pathBuilder).toContain(".reject(&:empty?).uniq.join(File::PATH_SEPARATOR)");
+    expect(pathBuilder).toContain(
+      "system_tools_first ? [*system_path, *caller_path] : [*caller_path, *system_path]",
+    );
+  });
+
+  it("uses Apple's matched rsync pair when exporting the IPA", () => {
+    const fastfile = readFastfile();
+    const builder = functionBody(fastfile, "build_app_store_release");
+    const exportStart = builder.indexOf('"-exportArchive"');
+
+    expect(exportStart).toBeGreaterThanOrEqual(0);
+    expect(builder.slice(exportStart)).toContain("system_tools_first: true");
+  });
+
+  it("requires clean matching source before preparing and building release artifacts", () => {
+    const fastfile = readFastfile();
+    const verifier = functionBody(fastfile, "verify_apple_release_source!");
+    const provenance = functionBody(fastfile, "pin_release_build_provenance!");
+    const builder = functionBody(fastfile, "build_app_store_release");
+
+    expect(verifier).toContain('"apple-release-source-check.sh"');
+    expect(verifier).toContain('"--root"');
+    expect(verifier).toContain('"--expected-commit"');
+    expect(provenance).toContain("verify_apple_release_source!(normalized_commit)");
+    expect(provenance).not.toContain('ENV["GITHUB_SHA"]');
+    expect(builder).toContain("verify_apple_release_source!(context[:git_commit])");
+    expect(builder.indexOf("verify_apple_release_source!")).toBeLessThan(
+      builder.indexOf("FileUtils.mkdir_p(output_directory)"),
+    );
   });
 
   it("preflights and records mobile release refs around TestFlight upload", () => {
@@ -93,7 +188,11 @@ describe("iOS Fastlane release upload gates", () => {
     expect(fastfile).toContain('"--root"');
     expect(fastfile).toContain('"--sha"');
     expect(fastfile).toContain("repo_root");
-    expect(releaseUpload).toContain("release_sha = release_git_sha");
+    expect(fastfile).toContain("def pin_release_build_provenance!");
+    expect(laneBody(fastfile, "prepare_app_store_context")).toContain(
+      "provenance = pin_release_build_provenance!",
+    );
+    expect(releaseUpload).toContain("release_sha = context[:git_commit]");
     expect(releaseUpload).toContain("ensure_mobile_release_ref_available!");
     expect(releaseUpload).toContain("record_mobile_release_ref!");
     expect(releaseUpload).toContain(
