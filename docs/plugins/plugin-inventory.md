@@ -131,6 +131,8 @@ Each entry lists the package, distribution route, and description.
 
 - **[mistral](/plugins/reference/mistral)** (`@openclaw/mistral-provider`) - included in OpenClaw. Adds Mistral model provider support to OpenClaw.
 
+- **[msgraph-mail-wake](/plugins/reference/msgraph-mail-wake)** (`@openclaw/msgraph-mail-wake`) - included in OpenClaw. Microsoft Graph mailbox change notifications that wake OpenClaw agent sessions.
+
 - **[novita](/plugins/reference/novita)** (`@openclaw/novita-provider`) - included in OpenClaw. Adds Novita, Novita AI, Novitaai model provider support to OpenClaw.
 
 - **[nvidia](/plugins/reference/nvidia)** (`@openclaw/nvidia-provider`) - included in OpenClaw. Adds NVIDIA model provider support to OpenClaw.
