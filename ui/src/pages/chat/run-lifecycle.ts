@@ -10,6 +10,7 @@ import {
 } from "../../lib/sessions/index.ts";
 import {
   areUiSessionKeysEquivalent,
+  isUiSelectedGlobalSessionKey,
   uiSessionRowMatchesSelectedChat,
 } from "../../lib/sessions/session-key.ts";
 import { normalizeLowercaseStringOrEmpty } from "../../lib/string-coerce.ts";
@@ -98,9 +99,17 @@ type ChatAbortRunState = SessionScopeHost & {
   chatError?: string | null;
 };
 
+export type PendingChatAbort = {
+  sourceClient: GatewayBrowserClient;
+  runId: string | null;
+  sessionKey: string;
+  agentId?: string;
+  clearQueued?: true;
+};
+
 type ChatAbortHost = ChatAbortRunState &
   ChatInputHistoryState & {
-    pendingAbort?: { runId?: string | null; sessionKey: string; agentId?: string } | null;
+    pendingAbort?: PendingChatAbort | null;
     sessionsResult?: SessionsListResult | null;
   };
 
@@ -140,29 +149,90 @@ export function isChatStopCommand(text: string) {
   return CHAT_STOP_COMMANDS.has(normalizeLowercaseStringOrEmpty(text.trim()));
 }
 
+function queuedSessionAbortParams(sessionKey: string): { clearQueued?: true } {
+  return isUiSelectedGlobalSessionKey(sessionKey) ? {} : { clearQueued: true };
+}
+
 type ChatAbortOptions = { preserveDraft?: boolean };
 
-async function abortChatRun(state: ChatAbortRunState): Promise<boolean> {
-  if (!state.client || !state.connected) {
-    return false;
-  }
-  const runId = state.chatRunId;
+async function requestChatAbort(
+  client: GatewayBrowserClient,
+  intent: PendingChatAbort,
+): Promise<{ ok: true } | { ok: false; error: unknown }> {
   try {
-    await state.client.request("chat.abort", {
-      sessionKey: state.sessionKey,
-      ...scopedAgentParamsForSession(state, state.sessionKey),
-      ...(runId ? { runId } : {}),
-    });
-    return true;
+    if (intent.runId) {
+      await client.request("chat.abort", {
+        sessionKey: intent.sessionKey,
+        ...(intent.agentId ? { agentId: intent.agentId } : {}),
+        runId: intent.runId,
+      });
+    } else {
+      // A channel reply can be active without a browser-local chat run ID.
+      // Session abort resolves the selected persisted session's exact run.
+      await client.request("sessions.abort", {
+        key: intent.sessionKey,
+        ...(intent.agentId ? { agentId: intent.agentId } : {}),
+        ...(intent.clearQueued ? { clearQueued: true } : {}),
+      });
+    }
+    return { ok: true };
   } catch (err) {
-    setChatError(state, formatConnectError(err));
-    return false;
+    return { ok: false, error: err };
   }
 }
 
+function currentChatAbortIntent(
+  state: ChatAbortRunState,
+  sourceClient: GatewayBrowserClient,
+): PendingChatAbort {
+  const runId = state.chatRunId ?? null;
+  return {
+    sourceClient,
+    runId,
+    sessionKey: state.sessionKey,
+    ...scopedAgentParamsForSession(state, state.sessionKey),
+    ...(runId ? {} : queuedSessionAbortParams(state.sessionKey)),
+  };
+}
+
+async function abortChatRun(state: ChatAbortRunState): Promise<boolean> {
+  const client = state.client;
+  if (!client || !state.connected) {
+    return false;
+  }
+  const result = await requestChatAbort(client, currentChatAbortIntent(state, client));
+  if (!result.ok) {
+    setChatError(state, formatConnectError(result.error));
+  }
+  return result.ok;
+}
+
+export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boolean> {
+  const intent = host.pendingAbort;
+  const client = host.client;
+  if (!intent || !client || !host.connected) {
+    return false;
+  }
+  // Consume before sending so repeated connected snapshots cannot duplicate
+  // the request. A rejected request may have reached the Gateway before its
+  // ACK was lost; retrying a session-wide abort could stop newer work.
+  host.pendingAbort = null;
+  // Automatic reconnects retain the browser client. A replacement client may
+  // target another Gateway, where the same session key can name unrelated work.
+  if (intent.sourceClient !== client) {
+    return false;
+  }
+  const result = await requestChatAbort(client, intent);
+  if (result.ok) {
+    return true;
+  }
+  setChatError(host, formatConnectError(result.error));
+  return false;
+}
+
 export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptions) {
-  const activeRunId = host.chatRunId;
-  const queueAbort = !host.connected && hasAbortableSessionRun(host);
+  const disconnectedClient = host.connected ? null : host.client;
+  const queueAbort = Boolean(disconnectedClient && hasAbortableSessionRun(host));
   if (!host.connected && !queueAbort) {
     return;
   }
@@ -170,12 +240,8 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     host.chatMessage = "";
     resetChatInputHistoryNavigation(host);
   }
-  if (queueAbort) {
-    host.pendingAbort = {
-      runId: activeRunId,
-      sessionKey: host.sessionKey,
-      ...scopedAgentParamsForSession(host, host.sessionKey),
-    };
+  if (queueAbort && disconnectedClient) {
+    host.pendingAbort = currentChatAbortIntent(host, disconnectedClient);
     return;
   }
   await abortChatRun(host);
