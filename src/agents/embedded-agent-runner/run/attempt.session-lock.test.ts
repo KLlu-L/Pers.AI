@@ -31,6 +31,7 @@ import {
   acquireEmbeddedAttemptSessionFileOwner,
   createEmbeddedAttemptSessionLockController,
   EmbeddedAttemptSessionTakeoverError,
+  installEmbeddedPromptRetryDefault,
   installPromptSubmissionLockRelease,
 } from "./attempt.session-lock.js";
 import { resetEmbeddedAttemptSessionFileOwnersForTest } from "./attempt.session-lock.test-support.js";
@@ -142,6 +143,23 @@ describe("embedded attempt session lock lifecycle", () => {
     });
     expect(await second.readTrustedCurrentSessionFileSnapshot()).toBeDefined();
     await second.dispose();
+  });
+
+  it("keeps takeover error construction backward compatible while recording phase", () => {
+    const legacyError = new EmbeddedAttemptSessionTakeoverError("/tmp/session.jsonl");
+    expect(legacyError.message).toBe(
+      "session file changed while embedded prompt lock was released: /tmp/session.jsonl",
+    );
+    expect(legacyError.sessionFile).toBe("/tmp/session.jsonl");
+    expect(legacyError.phase).toBeUndefined();
+
+    const phasedError = new EmbeddedAttemptSessionTakeoverError(
+      "/tmp/session.jsonl",
+      "prompt_reacquire",
+    );
+    expect(phasedError.message).toContain("(phase: prompt_reacquire)");
+    expect(phasedError.sessionFile).toBe("/tmp/session.jsonl");
+    expect(phasedError.phase).toBe("prompt_reacquire");
   });
 
   it("serializes embedded attempts that share a session file owner", async () => {
@@ -1399,6 +1417,57 @@ describe("embedded attempt session lock lifecycle", () => {
       await cleanupLock.release();
     },
   );
+
+  it("detects session takeover when prompt reacquire sees another owner advance the session file", async () => {
+    const sessionFile = await createTempSessionFile();
+    const release = vi.fn(async () => {});
+    const acquireSessionWriteLockLocal = vi.fn(async () => ({ release }));
+    const controller = await createEmbeddedAttemptSessionLockController({
+      acquireSessionWriteLock: acquireSessionWriteLockLocal,
+      lockOptions: { ...lockOptions, sessionFile },
+    });
+
+    await controller.releaseForPrompt();
+    await fs.appendFile(sessionFile, '{"type":"message","id":"prompt-takeover"}\n', "utf8");
+
+    await expect(controller.reacquireAfterPrompt()).rejects.toMatchObject({
+      name: "EmbeddedAttemptSessionTakeoverError",
+      phase: "prompt_reacquire",
+      sessionFile,
+    });
+    expect(controller.hasSessionTakeover()).toBe(true);
+  });
+
+  it("allows owned steering writes before the prompt stream lock is reacquired", async () => {
+    const sessionFile = await createTempSessionFile();
+    const release = vi.fn(async () => {});
+    const acquireSessionWriteLockLocal = vi.fn(async () => ({ release }));
+    const controller = await createEmbeddedAttemptSessionLockController({
+      acquireSessionWriteLock: acquireSessionWriteLockLocal,
+      lockOptions: { ...lockOptions, sessionFile },
+    });
+
+    await controller.releaseForPrompt();
+    // A steering write made through the controller's write lock is owned, so
+    // publishing it advances the fence and reacquire must trust it. Contrast the
+    // sibling test above, where a raw unlocked append is foreign and takes over.
+    await controller.withSessionWriteLock(
+      async () => {
+        await appendSessionTranscriptMessage({
+          transcriptPath: sessionFile,
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "queued steering input" }],
+          },
+        });
+      },
+      { publishOwnedWrite: true },
+    );
+
+    await expect(controller.reacquireAfterPrompt()).resolves.toBeUndefined();
+    expect(controller.hasSessionTakeover()).toBe(false);
+    await expect(fs.readFile(sessionFile, "utf8")).resolves.toContain("queued steering input");
+  });
 
   it("allows delivery mirror appends while the prompt lock is released", async () => {
     const sessionFile = await createTempSessionFile();
@@ -3778,6 +3847,133 @@ describe("embedded attempt session lock lifecycle", () => {
       "drain",
       "reacquire",
     ]);
+  });
+
+  it("defaults embedded prompt streamFn to maxRetries:0 when caller sets nothing", async () => {
+    const streamFn = vi.fn(async (..._args: unknown[]) => {});
+    const session = { agent: { streamFn } };
+
+    installEmbeddedPromptRetryDefault(session);
+    await session.agent.streamFn("model", "context");
+
+    expect(streamFn).toHaveBeenCalledWith("model", "context", { maxRetries: 0 });
+  });
+
+  it("preserves an explicit maxRetries over the embedded prompt default", async () => {
+    const streamFn = vi.fn(async (..._args: unknown[]) => {});
+    const session = { agent: { streamFn } };
+
+    installEmbeddedPromptRetryDefault(session);
+    await session.agent.streamFn("model", "context", { maxRetries: 3, temperature: 0.2 });
+
+    expect(streamFn).toHaveBeenCalledWith("model", "context", {
+      maxRetries: 3,
+      temperature: 0.2,
+    });
+  });
+
+  it("does not stack retry-default and lock-release wrappers across repeated installs", async () => {
+    const events: string[] = [];
+    const streamFn = vi.fn(async (..._args: unknown[]) => {
+      events.push("stream");
+    });
+    const waitForSessionEvents = vi.fn(async () => {
+      events.push("drain");
+    });
+    const releaseForPrompt = vi.fn(async () => {
+      events.push("release");
+    });
+    const reacquireAfterPrompt = vi.fn(async () => {
+      events.push("reacquire");
+    });
+    const session = { agent: { streamFn } };
+
+    const installBoth = () => {
+      installEmbeddedPromptRetryDefault(session);
+      installPromptSubmissionLockRelease({
+        session,
+        waitForSessionEvents,
+        releaseForPrompt,
+        reacquireAfterPrompt,
+      });
+    };
+
+    // Each embedded turn re-runs both installers; repeated installs must be no-ops
+    // so a single model call is not surrounded by stacked retry/release wrappers.
+    installBoth();
+    installBoth();
+
+    await session.agent.streamFn("model", "context");
+    await session.agent.streamFn("model", "context", { maxRetries: 3, temperature: 0.2 });
+
+    // Inner provider streamFn runs once per turn, not once per stacked wrapper.
+    expect(streamFn).toHaveBeenCalledTimes(2);
+    expect(streamFn).toHaveBeenNthCalledWith(1, "model", "context", { maxRetries: 0 });
+    expect(streamFn).toHaveBeenNthCalledWith(2, "model", "context", {
+      maxRetries: 3,
+      temperature: 0.2,
+    });
+
+    // Two drains per turn (before + after), one release/reacquire per turn — not doubled.
+    expect(waitForSessionEvents).toHaveBeenCalledTimes(4);
+    expect(releaseForPrompt).toHaveBeenCalledTimes(2);
+    expect(reacquireAfterPrompt).toHaveBeenCalledTimes(2);
+    expect(events).toEqual([
+      "drain",
+      "release",
+      "stream",
+      "drain",
+      "reacquire",
+      "drain",
+      "release",
+      "stream",
+      "drain",
+      "reacquire",
+    ]);
+  });
+
+  it("does not re-wrap when retry installs repeat after lock-release", async () => {
+    // Repeat retry installs are no-ops after the first: the in-window default is a
+    // fixed 0 with no mutable state to refresh, so the outermost fn identity must
+    // stay stable and the inner provider streamFn must run once per turn. The
+    // pinned 0 must also arrive through the real lock-release outer wrapper.
+    const events: string[] = [];
+    const streamFn = vi.fn(async (..._args: unknown[]) => {
+      events.push("stream");
+    });
+    const waitForSessionEvents = vi.fn(async () => {
+      events.push("drain");
+    });
+    const releaseForPrompt = vi.fn(async () => {
+      events.push("release");
+    });
+    const reacquireAfterPrompt = vi.fn(async () => {
+      events.push("reacquire");
+    });
+    const session = { agent: { streamFn } };
+
+    installEmbeddedPromptRetryDefault(session);
+    installPromptSubmissionLockRelease({
+      session,
+      waitForSessionEvents,
+      releaseForPrompt,
+      reacquireAfterPrompt,
+    });
+    const installedFn = session.agent.streamFn;
+
+    installEmbeddedPromptRetryDefault(session);
+    installEmbeddedPromptRetryDefault(session);
+    // No re-wrapping: the outermost fn identity does not change on repeat installs.
+    expect(session.agent.streamFn).toBe(installedFn);
+
+    await session.agent.streamFn("model", "context");
+
+    expect(streamFn).toHaveBeenCalledTimes(1);
+    expect(streamFn).toHaveBeenCalledWith("model", "context", { maxRetries: 0 });
+    expect(waitForSessionEvents).toHaveBeenCalledTimes(2);
+    expect(releaseForPrompt).toHaveBeenCalledTimes(1);
+    expect(reacquireAfterPrompt).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(["drain", "release", "stream", "drain", "reacquire"]);
   });
 
   it("keeps prompt-stream transcript appends from blocking session-locked hook writes", async () => {

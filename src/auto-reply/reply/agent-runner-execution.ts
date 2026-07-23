@@ -324,7 +324,10 @@ async function runAgentTurnWithFallbackInternalWithRetryState(
       fallbackAttempts = cycle.fallbackAttempts;
       terminalRunFailed = cycle.terminalRunFailed;
       break;
-    } catch (err) {
+    } catch (caughtErr) {
+      // Local alias for the caught error: reassigning the catch parameter
+      // itself trips no-ex-assign, so classification below reads this alias.
+      const err = caughtErr;
       if (err instanceof LiveSessionModelSwitchError) {
         liveModelSwitchRetries += 1;
       }
@@ -353,6 +356,13 @@ async function runAgentTurnWithFallbackInternalWithRetryState(
         if (effectiveRun !== runnableRun && effectiveRun !== params.followupRun.run) {
           applyLiveModelSwitchToRun(effectiveRun, switchError);
         }
+        // Abort ownership wins: when a gateway restart or user stop already
+        // aborted the reply operation, a takeover error thrown during cleanup
+        // must not clobber the established lifecycle outcome with resend
+        // guidance. Fall through so the isReplyOperationRestartAbort /
+        // isReplyOperationUserAbort checks below emit the restart text /
+        // silent token. The classification between here and those checks has
+        // no early return and reads replyOperation.result, not err.
       }
       continue;
     }
