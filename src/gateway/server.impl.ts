@@ -34,7 +34,8 @@ import {
   setAppliedRuntimeConfigSnapshot,
   type ReadConfigFileSnapshotWithPluginMetadataResult,
 } from "../config/io.js";
-import { isNixMode, normalizeStateDirEnv } from "../config/paths.js";
+import { blockConfigWritesForRuntime } from "../config/nix-mode-write-guard.js";
+import { isNixMode, normalizeStateDirEnv, resolveConfigPath } from "../config/paths.js";
 import { captureConfigOverrideApplier } from "../config/runtime-overrides.js";
 import { resolveMainSessionKey } from "../config/sessions.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
@@ -595,6 +596,8 @@ export type GatewayServerOptions = {
   startupConfigSnapshotRead?: ReadConfigFileSnapshotWithPluginMetadataResult;
   /** Restart request override; direct servers fail closed on restart-required reloads. */
   hotReloadRecovery?: GatewayRestartEmitter;
+  /** Keep CLI-composed configuration stable and read-only for this server lifetime. */
+  configLayersReadOnly?: boolean;
 };
 
 export async function startGatewayServer(
@@ -1695,6 +1698,7 @@ export async function startGatewayServer(
     })(optsValue);
   };
   let clearFallbackGatewayContextForServer = () => {};
+  let restoreConfigWritesForServer = () => {};
   const closeOnStartupFailure = async () => {
     try {
       await beginClosePrelude();
@@ -1704,8 +1708,15 @@ export async function startGatewayServer(
       await createCloseHandler()({ reason: "gateway startup failed" });
     } finally {
       clearFallbackGatewayContextForServer();
+      restoreConfigWritesForServer();
     }
   };
+  if (opts.configLayersReadOnly) {
+    restoreConfigWritesForServer = blockConfigWritesForRuntime({
+      configPath: resolveConfigPath(),
+      reason: "configuration writes are unavailable while --config-layer is active",
+    });
+  }
   try {
     const earlyRuntime = await startupTrace.measure("runtime.early", () =>
       loadGatewayStartupEarlyModule().then(({ startGatewayEarlyRuntime }) =>
@@ -2116,6 +2127,13 @@ export async function startGatewayServer(
           sessionObserver,
           getMcpAppSandboxPort,
           ensureSandboxHostPort,
+          ...(opts.configLayersReadOnly
+            ? {
+                configSnapshot,
+                configReadOnlyReason:
+                  "configuration writes are unavailable while --config-layer is active",
+              }
+            : {}),
           resolveTerminalLaunchPolicy: terminalLaunchPolicy.resolve,
           isTerminalEnabled: terminalLaunchPolicy.isEnabled,
           execApprovalManager,
@@ -2474,7 +2492,8 @@ export async function startGatewayServer(
     postAttachRuntimeReturned = true;
     activateScheduledServicesWhenReady();
 
-    const { startManagedGatewayConfigReloader } = await import("./server-reload-handlers.js");
+    if (!opts.configLayersReadOnly) {
+      const { startManagedGatewayConfigReloader } = await import("./server-reload-handlers.js");
     runtimeState.configReloader = startManagedGatewayConfigReloader({
       minimalTestGateway,
       initialConfig: cfgAtStart,
@@ -2567,6 +2586,7 @@ export async function startGatewayServer(
     await promoteConfigSnapshotToLastKnownGood(startupLastGoodSnapshot).catch((err: unknown) => {
       log.warn(`gateway: failed to promote config last-known-good backup: ${String(err)}`);
     });
+    }
     if (!minimalTestGateway) {
       const gatewayRuntimeServices = await loadScheduledServicesModule();
       postReadyMaintenanceTimer = gatewayRuntimeServices.scheduleGatewayPostReadyMaintenance({
@@ -2658,6 +2678,7 @@ export async function startGatewayServer(
         await close(optsLocal);
       } finally {
         clearFallbackGatewayContextForServer();
+        restoreConfigWritesForServer();
       }
     },
   };
