@@ -279,6 +279,46 @@ describe("install-cli.sh", () => {
     expect(result.stdout).toContain("main=main");
   });
 
+  it("falls back from npm republish tags to the base git release tag", () => {
+    const result = runInstallCliShell(`
+      set -euo pipefail
+      source "${SCRIPT_PATH}"
+      printf 'republish=%s\\n' "$(npm_republish_git_tag_fallback v2026.7.1-2)"
+      printf 'base=%s\\n' "$(npm_republish_git_tag_fallback v2026.7.1 || true)"
+
+      git() {
+        if [[ "$1" == "-C" && "$3" == "rev-parse" && "$6" == "refs/tags/v2026.7.1-2^{commit}" ]]; then
+          return 1
+        fi
+        if [[ "$1" == "-C" && "$3" == "rev-parse" && "$6" == "v2026.7.1-2^{commit}" ]]; then
+          return 1
+        fi
+        if [[ "$1" == "-C" && "$3" == "rev-parse" && "$6" == "refs/tags/v2026.7.1^{commit}" ]]; then
+          return 0
+        fi
+        if [[ "$1" == "-C" && "$3" == "checkout" && "$5" == "v2026.7.1" ]]; then
+          printf 'checked_out=%s\\n' "$5"
+          return 0
+        fi
+        if [[ "$1" == "-C" && "$3" == "fetch" ]]; then
+          return 0
+        fi
+        if [[ "$1" == "-C" && "$3" == "ls-remote" ]]; then
+          return 1
+        fi
+        return 1
+      }
+      log() { printf 'info=%s\\n' "$*"; }
+      checkout_git_openclaw_ref /repo v2026.7.1-2
+    `);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("republish=v2026.7.1");
+    expect(result.stdout).toContain("base=");
+    expect(result.stdout).toContain("info=Git tag v2026.7.1-2 not found; trying v2026.7.1");
+    expect(result.stdout).toContain("checked_out=v2026.7.1");
+  });
+
   it("fetches moving git refs without tags for git installs", () => {
     expect(script).toContain('git -C "$repo_dir" fetch --no-tags origin main');
     expect(script).toContain(
