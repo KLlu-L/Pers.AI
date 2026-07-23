@@ -1338,7 +1338,7 @@ export async function startGatewayServer(
       config,
       registry: pluginRegistry,
       env: process.env,
-      additionalRequiredCriteria: requiredCriteriaForHostingProfile(profile),
+      additionalRequiredCriteria: profile ? requiredCriteriaForHostingProfile(profile) : [],
     });
     return buildRuntimeReadiness({
       configLoaded: true,
