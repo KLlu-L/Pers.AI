@@ -33,6 +33,7 @@ import {
 } from "../chat-abort.js";
 import { resolveEffectiveChatHistoryMaxChars } from "../chat-display-projection.js";
 import { getMaxChatHistoryMessagesBytes } from "../server-constants.js";
+import type { GatewayModelCatalogSnapshot } from "../server-model-catalog.types.js";
 import { capArrayByJsonBytes } from "../session-transcript-readers.js";
 import {
   buildGatewaySessionInfo,
@@ -58,7 +59,6 @@ import {
 import { resolveRequestedChatAgentId, validateChatSelectedAgent } from "./chat-origin-routing.js";
 import { normalizeOptionalChatText as normalizeOptionalText } from "./chat-text-normalization.js";
 import {
-  loadOptionalServerMethodModelCatalog,
   loadOptionalServerMethodModelCatalogSnapshot,
   startOptionalServerMethodModelCatalogSnapshotLoad,
 } from "./optional-model-catalog.js";
@@ -151,7 +151,7 @@ async function buildChatStartupMetadataResult(params: {
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
   agentId: string;
-  modelCatalog: ModelCatalogSnapshot | undefined;
+  modelCatalog: GatewayModelCatalogSnapshot | undefined;
   catalogProjector?: ReturnType<
     (typeof import("./models-list-result.js"))["createGatewayAgentModelCatalogProjector"]
   >;
@@ -164,14 +164,22 @@ async function buildChatStartupMetadataResult(params: {
   }
   try {
     const { buildModelsListResult } = await import("./models-list-result.js");
+    if (
+      params.modelCatalog.agentId !== params.agentId ||
+      params.context.getRuntimeConfig() !== params.cfg
+    ) {
+      return undefined;
+    }
     return await buildModelsListResult({
       context: params.context,
       agentId: params.agentId,
       params: { view: "configured" },
       preloadedCatalog: {
         agentId: params.agentId,
+        config: params.cfg,
         snapshot: params.modelCatalog,
       },
+      preloadedOnly: true,
       ...(params.catalogProjector ? { catalogProjector: params.catalogProjector } : {}),
     });
   } catch (err) {
@@ -393,7 +401,7 @@ async function handleChatHistoryRequest({
   }
   const startupModelCatalogLoad =
     method === "chat.startup"
-      ? startOptionalServerMethodModelCatalogSnapshotLoad(context)
+      ? startOptionalServerMethodModelCatalogSnapshotLoad(context, { agentId: sessionAgentId })
       : undefined;
   const modelCatalogPromise = measureDiagnosticsTimelineSpan(
     `gateway.${method}.model_catalog`,
@@ -404,9 +412,9 @@ async function handleChatHistoryRequest({
             startedLoad: startupModelCatalogLoad,
             timeoutMs: CHAT_STARTUP_OPTIONAL_MODEL_CATALOG_TIMEOUT_MS,
           })
-        : loadOptionalServerMethodModelCatalog(context, method).then((entries) =>
-            entries ? { entries, routeVariants: entries } : undefined,
-          ),
+        : loadOptionalServerMethodModelCatalogSnapshot(context, method, {
+            loadParams: { agentId: sessionAgentId },
+          }),
     {
       config: cfg,
       phase: method,
@@ -504,12 +512,14 @@ async function handleChatHistoryRequest({
     logDebug: (message) => context.logGateway.debug(message),
   });
   const modelCatalogSnapshot = await modelCatalogPromise;
-  const modelCatalog = modelCatalogSnapshot?.entries;
-  const defaultAgentId = resolveDefaultAgentId(cfg);
+  const catalogOwnedBySessionAgent = modelCatalogSnapshot?.agentId === sessionAgentId;
+  const catalogConfig = catalogOwnedBySessionAgent ? modelCatalogSnapshot.config : cfg;
+  const modelCatalog = catalogOwnedBySessionAgent ? modelCatalogSnapshot.entries : undefined;
+  const defaultAgentId = resolveDefaultAgentId(catalogConfig);
   const startupCatalogProjection =
-    method === "chat.startup" && modelCatalogSnapshot
+    method === "chat.startup" && catalogOwnedBySessionAgent
       ? await buildChatStartupModelCatalogProjection({
-          cfg,
+          cfg: catalogConfig,
           snapshot: modelCatalogSnapshot,
           sessionAgentId,
           sessionEntry: entry,
@@ -523,7 +533,7 @@ async function handleChatHistoryRequest({
     modelCatalog;
   const startupMetadata = includeMetadata
     ? await buildChatStartupMetadataResult({
-        cfg,
+        cfg: catalogConfig,
         context,
         agentId: sessionAgentId,
         modelCatalog: modelCatalogSnapshot,
