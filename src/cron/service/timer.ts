@@ -27,6 +27,7 @@ import {
   type CronActiveJobMarker,
 } from "../active-jobs.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import { cronRunOutcomeFromPrecheck, runCronJobPrecheck } from "../job-precheck.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { resolveCronExecutionRetryHint, type CronRetryOn } from "../retry-hint.js";
 import {
@@ -2527,6 +2528,22 @@ async function executeJobCore(
 
   if (abortSignal?.aborted) {
     return resolveAbortError();
+  }
+  // Optional shell precheck #112371 runs first — cheapest gate, no code-mode
+  // executor and no trigger evaluation cost when there is no work.
+  if (job.precheck?.command) {
+    const precheckResult = await runCronJobPrecheck(job.precheck, { abortSignal });
+    if (precheckResult.decision !== "run") {
+      state.deps.log.debug(
+        {
+          jobId: job.id,
+          decision: precheckResult.decision,
+          exitCode: precheckResult.exitCode,
+        },
+        `cron: precheck ${precheckResult.decision} — skipping payload without a model call`,
+      );
+      return cronRunOutcomeFromPrecheck(precheckResult, () => state.deps.nowMs());
+    }
   }
   if (options?.streamScheduleKey !== undefined || options?.streamSourceIdentity !== undefined) {
     // Defense in depth over the locked admission checks: stream-origin work must

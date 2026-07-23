@@ -1122,6 +1122,7 @@ export function createJob(state: CronServiceState, input: CronJobCreate): CronJo
       input.payload.kind === "script"
         ? normalizeCronScriptPayload(structuredClone(input.payload))
         : structuredClone(input.payload),
+    ...(input.precheck ? { precheck: structuredClone(input.precheck) } : {}),
     delivery: resolveInitialCronDelivery(input),
     failureAlert: input.failureAlert,
     ...(input.trigger ? { trigger: structuredClone(input.trigger) } : {}),
@@ -1261,6 +1262,13 @@ export function applyJobPatch(
     // `null` means unrestricted, not a return to ambiguous legacy semantics.
     // Ordinary edits to an existing capless job intentionally remain legacy.
     applyDefaultCronToolsAllow(job);
+  }
+  if ("precheck" in patch) {
+    if (patch.precheck === null || patch.precheck === undefined) {
+      delete job.precheck;
+    } else {
+      job.precheck = structuredClone(patch.precheck);
+    }
   }
   if (patch.delivery) {
     const implicitMode = resolveCronDeliveryPlan(job).mode;
