@@ -6,13 +6,13 @@ import * as fences from "../../packages/markdown-core/src/fences.js";
 import { hasBalancedFences } from "../test-utils/chunk-test-helpers.js";
 import {
   chunkByNewline,
-  chunkByParagraph,
   chunkMarkdownText,
   chunkMarkdownTextWithMode,
   chunkText,
   chunkTextWithMode,
   resolveChunkMode,
   resolveTextChunkLimit,
+  splitOutboundNewlineDeliveryUnits,
 } from "./chunk.js";
 
 function expectFencesBalanced(chunks: string[]) {
@@ -231,7 +231,7 @@ describe("chunkText", () => {
   ]);
 });
 
-describe("chunkByParagraph Unicode line/paragraph separators", () => {
+describe("newline mode Unicode line/paragraph separators", () => {
   it.each([
     {
       name: "treats lone U+2029 as a standalone paragraph boundary",
@@ -255,10 +255,13 @@ describe("chunkByParagraph Unicode line/paragraph separators", () => {
       expected: ["paragraph one line", "paragraph two starts here"],
     },
   ] as const)("$name", ({ text, normalized, limit, expected }) => {
-    const chunks = chunkByParagraph(text, limit);
+    // Exercise via the public newline-mode API; chunkByParagraph stays internal
+    // so knip deadcode:exports stays green after outbound planning moved to
+    // splitOutboundNewlineDeliveryUnits.
+    const chunks = chunkTextWithMode(text, limit, "newline");
 
     expect(chunks).toEqual(expected);
-    expect(chunks).toEqual(chunkByParagraph(normalized, limit));
+    expect(chunks).toEqual(chunkTextWithMode(normalized, limit, "newline"));
   });
 });
 
@@ -641,6 +644,22 @@ describe("chunkMarkdownTextWithMode", () => {
     expect(chunkMarkdownTextWithMode("Alpha\n\nBeta\n\nGamma", 14, "newline")).toEqual([
       "Alpha\n\nBeta",
       "Gamma",
+    ]);
+  });
+
+  it("keeps top-level paragraphs separate for outbound newline delivery units", () => {
+    expect(splitOutboundNewlineDeliveryUnits("Alpha\n\nBeta\n\nGamma", 4000, "markdown")).toEqual([
+      "Alpha",
+      "Beta",
+      "Gamma",
+    ]);
+  });
+
+  it("keeps fenced blanks intact for outbound markdown newline delivery units", () => {
+    const fence = "```js\nconst a = 1;\n\nconst b = 2;\n```";
+    expect(splitOutboundNewlineDeliveryUnits(`${fence}\n\nAfter`, 4000, "markdown")).toEqual([
+      fence,
+      "After",
     ]);
   });
 

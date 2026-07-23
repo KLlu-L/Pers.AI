@@ -1,10 +1,6 @@
 // Message planning expands normalized payloads into ordered text/media send
 // units while preserving reply-to consumption rules.
-import {
-  chunkByParagraph,
-  chunkMarkdownTextWithMode,
-  type ChunkMode,
-} from "../../auto-reply/chunk.js";
+import { splitOutboundNewlineDeliveryUnits, type ChunkMode } from "../../auto-reply/chunk.js";
 import type { OutboundDeliveryFormattingOptions } from "./formatting.js";
 import type { ReplyToOverride } from "./reply-policy.js";
 
@@ -136,10 +132,18 @@ export function planOutboundTextMessageUnits(params: {
   }
 
   if (params.chunkMode === "newline") {
-    const blockChunks =
-      (params.chunkerMode ?? "text") === "markdown"
-        ? chunkMarkdownTextWithMode(params.text, params.textLimit, "newline")
-        : chunkByParagraph(params.text, params.textLimit);
+    // Keep blank-line paragraphs as separate delivery units. The transport
+    // limit may still split an oversized paragraph, but must not pack adjacent
+    // logical blocks first (Codex final replies arrive as one accumulated text).
+    // Markdown uses the fence-aware newline splitter so blanks inside code
+    // fences are not treated as outbound boundaries.
+    // Non-packing stays on this outbound-planning boundary; it is not a public
+    // reply-chunking / plugin SDK option.
+    const blockChunks = splitOutboundNewlineDeliveryUnits(
+      params.text,
+      params.textLimit,
+      (params.chunkerMode ?? "text") === "markdown" ? "markdown" : "text",
+    );
 
     if (!blockChunks.length && params.text) {
       blockChunks.push(params.text);

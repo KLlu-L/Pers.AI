@@ -194,10 +194,48 @@ export function chunkByNewline(
  * - Falls back to length-based splitting when a single paragraph exceeds `limit`
  *   (unless `splitLongParagraphs` is disabled)
  */
-export function chunkByParagraph(
+function chunkByParagraph(
   text: string,
   limit: number,
   opts?: { splitLongParagraphs?: boolean },
+): string[] {
+  return chunkByParagraphInternal(text, limit, opts);
+}
+
+/**
+ * Core outbound planning helper: keep each top-level blank-line paragraph as its
+ * own delivery unit. Packing short adjacent paragraphs up to `limit` is a public
+ * reply-chunking concern; outbound newline mode must not rejoin logical reply
+ * blocks before channel delivery. Not part of the plugin SDK reply-chunking API.
+ */
+export function splitOutboundNewlineDeliveryUnits(
+  text: string,
+  limit: number,
+  style: "text" | "markdown",
+): string[] {
+  if (style === "markdown") {
+    // Fence-aware paragraph split without packing, then markdown length chunking.
+    const paragraphChunks = chunkByParagraphInternal(text, limit, {
+      splitLongParagraphs: false,
+      packAdjacent: false,
+    });
+    const out: string[] = [];
+    for (const chunk of paragraphChunks.flatMap((paragraphChunk) =>
+      paragraphChunk.length > limit
+        ? splitPackedFenceParagraphChunk(paragraphChunk)
+        : paragraphChunk,
+    )) {
+      out.push(...chunkMarkdownText(chunk, limit));
+    }
+    return out;
+  }
+  return chunkByParagraphInternal(text, limit, { packAdjacent: false });
+}
+
+function chunkByParagraphInternal(
+  text: string,
+  limit: number,
+  opts?: { splitLongParagraphs?: boolean; packAdjacent?: boolean },
 ): string[] {
   if (!text) {
     return [];
@@ -206,6 +244,10 @@ export function chunkByParagraph(
     return [text];
   }
   const splitLongParagraphs = opts?.splitLongParagraphs !== false;
+  // When false, each blank-line paragraph is its own chunk and `limit` only
+  // splits oversized paragraphs. Outbound newline planning uses this so a
+  // transport ceiling cannot re-join logical reply blocks before delivery.
+  const packAdjacent = opts?.packAdjacent !== false;
 
   // U+2029 PARAGRAPH SEPARATOR maps to a blank-line boundary; U+2028 LINE
   // SEPARATOR and CR/CRLF map to a single newline.
@@ -250,6 +292,15 @@ export function chunkByParagraph(
   let currentChunk = "";
 
   const pushParagraph = (paragraph: string, separatorBefore?: string) => {
+    if (!packAdjacent) {
+      if (paragraph.length <= limit || !splitLongParagraphs) {
+        chunks.push(paragraph);
+        return;
+      }
+      chunks.push(...chunkText(paragraph, limit));
+      return;
+    }
+
     if (!currentChunk) {
       if (paragraph.length <= limit) {
         currentChunk = paragraph;
