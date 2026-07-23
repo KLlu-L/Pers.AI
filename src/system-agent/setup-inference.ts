@@ -17,6 +17,11 @@ import {
   updateAuthProfileStoreWithLock,
 } from "../agents/auth-profiles/store.js";
 import { resolveCliBackendConfig } from "../agents/cli-backends.js";
+import {
+  readCodexCliActiveApiKey,
+  type CodexCliApiKeyCredential,
+} from "../agents/cli-credentials.js";
+import { CliExecutionAuthProfileError } from "../agents/cli-execution-auth.js";
 import type { AgentExecutionAuthBinding } from "../agents/execution-auth-binding.js";
 import { describeFailoverError } from "../agents/failover-error.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
@@ -197,6 +202,15 @@ class SetupInferenceActivationUnavailableError extends Error {
   override name = "SetupInferenceActivationUnavailableError";
 }
 
+/**
+ * The live-tested owner no longer matches current config. Activation maps this
+ * to `{ ok: false, status: "auth" }` so the guided-onboarding ladder can move
+ * to its next candidate instead of crashing the CLI.
+ */
+class SetupInferenceOwnerDriftError extends Error {
+  override name = "SetupInferenceOwnerDriftError";
+}
+
 export type VerifySetupInferenceResult =
   | {
       ok: true;
@@ -309,6 +323,7 @@ export type ActivateSetupInferenceDeps = {
   resolveCliRuntimeArtifactFingerprint?: typeof import("../agents/cli-auth-epoch.js").resolveCliRuntimeArtifactFingerprint;
   resolveCliRuntimeOwnerFingerprint?: typeof import("../agents/cli-auth-epoch.js").resolveCliRuntimeOwnerFingerprint;
   resolveApiKeyForProvider?: typeof import("../agents/model-auth.js").resolveApiKeyForProvider;
+  readCodexCliActiveApiKey?: typeof readCodexCliActiveApiKey;
   loadPluginRegistrySnapshot?: SystemAgentVerifiedInferenceDeps["loadPluginRegistrySnapshot"];
   fingerprintPluginRuntimeArtifact?: SystemAgentVerifiedInferenceDeps["fingerprintPluginRuntimeArtifact"];
   captureSystemAgentOwnerPluginArtifacts?: typeof captureSystemAgentOwnerPluginArtifacts;
@@ -1053,8 +1068,9 @@ async function buildTestPlan(params: {
   isCancelled?: () => boolean;
   isRemoteProviderAuth?: boolean;
   routeAgentId?: string;
+  codexCliApiKey?: CodexCliApiKeyCredential;
   deps: ActivateSetupInferenceDeps;
-}): Promise<SetupInferenceTestPlan | { error: string }> {
+}): Promise<SetupInferenceTestPlan | { error: string; status?: SetupInferenceFailureStatus }> {
   const { kind, cfg, workspaceDir } = params;
   const resolveRouteModelRef = (defaultModelRef: string): string | { error: string } => {
     const modelRef = params.modelRef?.trim() || defaultModelRef;
@@ -1199,7 +1215,17 @@ async function buildTestPlan(params: {
   }
   switch (kind) {
     case "existing-model": {
-      const route = await resolveSystemAgentConfiguredRouteFromConfig(cfg, params.routeAgentId);
+      let route;
+      try {
+        route = await resolveSystemAgentConfiguredRouteFromConfig(cfg, params.routeAgentId, {
+          loadAuthProfileStoreForRuntime: params.deps.loadAuthProfileStoreForRuntime,
+        });
+      } catch (error) {
+        if (error instanceof CliExecutionAuthProfileError) {
+          return { error: error.message, status: "auth" as const };
+        }
+        throw error;
+      }
       if (!route) {
         return { error: "No configured default-agent inference route is available." };
       }
@@ -1269,6 +1295,40 @@ async function buildTestPlan(params: {
         return modelRef;
       }
       const ref = parseRef(modelRef);
+      if (params.codexCliApiKey) {
+        const preparedAuth = prepareManualAuthForActivation({
+          baseConfig: cfg,
+          preparedConfig: cfg,
+          profiles: [
+            {
+              profileId: "openai:codex-cli-api-key",
+              credential: params.codexCliApiKey,
+            },
+          ],
+          selectedProfileId: "openai:codex-cli-api-key",
+          modelRef,
+          providerId: ref.provider,
+        });
+        return {
+          runner: "embedded",
+          ...ref,
+          modelRef,
+          agentHarnessRuntimeOverride: "codex",
+          config: preparedAuth.config,
+          agentId: "openclaw",
+          routeAgentId: resolveDefaultAgentId(preparedAuth.config),
+          agentDir: params.agentDir,
+          cleanupBundleMcpOnRunEnd: true,
+          authProfileId: preparedAuth.selectedProfileId,
+          persistModelRef: modelRef,
+          manualAuth: {
+            profiles: preparedAuth.profiles,
+            runtimeConfigBase: cfg,
+            sourceConfigBase: params.sourceCfg,
+            configPatch: createMergePatch(cfg, preparedAuth.config),
+          },
+        };
+      }
       return {
         runner: "embedded",
         ...ref,
@@ -1589,28 +1649,34 @@ async function runProviderManualSecretMethod(params: {
 export async function activateSetupInference(
   params: ActivateSetupInferenceParams,
 ): Promise<ActivateSetupInferenceResult> {
+  const codexCliApiKey = resolveCodexCliSetupApiKey(params);
   try {
-    const result = await activateSetupInferenceUnredacted(params);
+    const result = await activateSetupInferenceUnredacted(params, codexCliApiKey ?? undefined);
     if (result.ok) {
       return {
         ...result,
         lines: await Promise.all(
-          result.lines.map((line) => redactSetupInferenceError(line, params.apiKey)),
+          result.lines.map((line) =>
+            redactSetupInferenceError(line, params.apiKey, codexCliApiKey?.key),
+          ),
         ),
       };
     }
     return {
       ...result,
-      error: await redactSetupInferenceError(result.error, params.apiKey),
+      error: await redactSetupInferenceError(result.error, params.apiKey, codexCliApiKey?.key),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const redacted = await redactSetupInferenceError(message, params.apiKey);
+    const redacted = await redactSetupInferenceError(message, params.apiKey, codexCliApiKey?.key);
     if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
       return { ok: false, status: "unavailable", error: "Provider login was cancelled." };
     }
     if (error instanceof SetupInferenceActivationUnavailableError) {
       return { ok: false, status: "unavailable", error: redacted };
+    }
+    if (error instanceof SetupInferenceOwnerDriftError) {
+      return { ok: false, status: "auth", error: redacted };
     }
     if (error instanceof SetupInferenceActivationIndeterminateError) {
       throw new SetupInferenceActivationIndeterminateError(redacted);
@@ -1622,6 +1688,7 @@ export async function activateSetupInference(
 
 async function activateSetupInferenceUnredacted(
   params: ActivateSetupInferenceParams,
+  codexCliApiKey?: CodexCliApiKeyCredential,
 ): Promise<ActivateSetupInferenceResult> {
   const deps = params.deps ?? {};
   const readSnapshot =
@@ -1669,10 +1736,15 @@ async function activateSetupInferenceUnredacted(
       ...(params.kind === "provider-auth"
         ? { isRemoteProviderAuth: params.surface === "gateway" }
         : {}),
+      ...(codexCliApiKey ? { codexCliApiKey } : {}),
       deps,
     });
     if ("error" in plan) {
-      return { ok: false, status: "unavailable", error: plan.error };
+      return {
+        ok: false,
+        status: plan.status ?? "unavailable",
+        error: plan.error,
+      };
     }
 
     const hasPreparedAuthProfiles = (plan.manualAuth?.profiles.length ?? 0) > 0;
@@ -2018,23 +2090,12 @@ async function activateSetupInferenceUnredacted(
             "The default-agent inference route could not be resolved after its live test. Review the current model/auth/runtime settings and retry.",
         };
       }
-      try {
-        const binding = await revalidateSetupInferenceOwner({
-          route: latestResolvedRoute,
-          auth: test.auth,
-          deps,
-        });
-        if (!hasSameOwnerPluginArtifacts(binding, stagedOwnerPluginArtifacts)) {
-          throw new Error("inference owner plugin runtime changed during its live test");
-        }
-      } catch {
-        return {
-          ok: false,
-          status: "auth",
-          error:
-            "The verified inference owner changed before activation completed. Retry the inference check.",
-        };
-      }
+      await revalidateStableSetupInferenceOwner({
+        route: latestResolvedRoute,
+        auth: test.auth,
+        stagedOwnerPluginArtifacts,
+        deps,
+      });
     }
     if (needsPersistence) {
       const { stripPendingPluginInstallRecords } =
@@ -2232,14 +2293,12 @@ async function activateSetupInferenceUnredacted(
                 "The source config no longer matches the verified candidate, so it was not saved. Review the current config and retry.",
               );
             }
-            const binding = await revalidateSetupInferenceOwner({
+            await revalidateStableSetupInferenceOwner({
               route: nextResolvedRoute,
               auth: test.auth,
+              stagedOwnerPluginArtifacts,
               deps,
             });
-            if (!hasSameOwnerPluginArtifacts(binding, stagedOwnerPluginArtifacts)) {
-              throw new Error("inference owner plugin runtime changed during its live test");
-            }
             // Once this callback returns, the config writer owns the candidate.
             // Any later throw may be post-commit and needs reconciliation.
             throwIfSetupInferenceCancelled(params);
@@ -2389,9 +2448,24 @@ async function activateSetupInferenceUnredacted(
   }
 }
 
-async function redactSetupInferenceError(message: string, apiKey?: string): Promise<string> {
+function resolveCodexCliSetupApiKey(
+  params: ActivateSetupInferenceParams,
+): CodexCliApiKeyCredential | null {
+  if (params.kind !== "codex-cli") {
+    return null;
+  }
+  const reader = params.deps?.readCodexCliActiveApiKey ?? readCodexCliActiveApiKey;
+  return reader({ allowKeychainPrompt: true });
+}
+
+async function redactSetupInferenceError(
+  message: string,
+  ...apiKeys: Array<string | undefined>
+): Promise<string> {
   const secrets = new Set(
-    [apiKey, apiKey?.trim()].filter((value): value is string => Boolean(value)),
+    apiKeys
+      .flatMap((apiKey) => [apiKey, apiKey?.trim()])
+      .filter((value): value is string => Boolean(value)),
   );
   let redacted = message;
   for (const secret of Array.from(secrets).toSorted((a, b) => b.length - a.length)) {
@@ -2409,6 +2483,41 @@ function hasSameOwnerPluginArtifacts(
     isDeepStrictEqual(binding.ownerPluginIds, snapshot.ownerPluginIds) &&
     isDeepStrictEqual(binding.ownerPluginArtifacts, snapshot.ownerPluginArtifacts)
   );
+}
+
+/**
+ * Revalidate the successful probe's owner against current config. Any drift
+ * throws SetupInferenceOwnerDriftError, which activation returns as an auth
+ * failure result — a throw that escapes here would crash the onboarding ladder.
+ */
+async function revalidateStableSetupInferenceOwner(params: {
+  route: SystemAgentConfiguredRoute;
+  auth: AgentExecutionAuthBinding;
+  stagedOwnerPluginArtifacts: SystemAgentOwnerPluginArtifactSnapshot | undefined;
+  deps: ActivateSetupInferenceDeps;
+}): Promise<SystemAgentVerifiedInferenceBinding> {
+  let binding: SystemAgentVerifiedInferenceBinding;
+  try {
+    binding = await revalidateSetupInferenceOwner({
+      route: params.route,
+      auth: params.auth,
+      deps: params.deps,
+    });
+  } catch (error) {
+    throw new SetupInferenceOwnerDriftError(
+      `The verified inference owner changed before activation completed. Retry the inference check. (${formatErrorMessage(error)})`,
+      { cause: error },
+    );
+  }
+  if (
+    !params.stagedOwnerPluginArtifacts ||
+    !hasSameOwnerPluginArtifacts(binding, params.stagedOwnerPluginArtifacts)
+  ) {
+    throw new SetupInferenceOwnerDriftError(
+      "The verified inference owner changed before activation completed. Retry the inference check. (The owner plugin runtime changed during its live test.)",
+    );
+  }
+  return binding;
 }
 
 type VerifySetupInferenceParams = {
@@ -2625,7 +2734,11 @@ export async function verifySetupInferenceConfig(params: {
       deps,
     });
     if ("error" in builtPlan) {
-      return { ok: false, status: "unavailable", error: builtPlan.error };
+      return {
+        ok: false,
+        status: builtPlan.status ?? "unavailable",
+        error: builtPlan.error,
+      };
     }
     let plan: SetupInferenceTestPlan = builtPlan;
     if (params.authProfiles && params.authProfiles.length > 0) {
@@ -2787,17 +2900,12 @@ export async function verifySetupInferenceConfig(params: {
       }
       if (params.requireExecutionOwner || params.onVerifiedExecution) {
         try {
-          const binding = await revalidateSetupInferenceOwner({
+          const binding = await revalidateStableSetupInferenceOwner({
             route: configuredRoute!,
             auth: test.auth,
+            stagedOwnerPluginArtifacts,
             deps,
           });
-          if (
-            !stagedOwnerPluginArtifacts ||
-            !hasSameOwnerPluginArtifacts(binding, stagedOwnerPluginArtifacts)
-          ) {
-            throw new Error("inference owner plugin runtime changed during its live test");
-          }
           params.onVerifiedExecution?.(test.auth, binding);
         } catch {
           return {
@@ -2884,7 +2992,11 @@ export async function completeSetupInferenceConfig(params: {
       deps,
     });
     if ("error" in plan) {
-      return { ok: false, status: "unavailable", error: plan.error };
+      return {
+        ok: false,
+        status: plan.status ?? "unavailable",
+        error: plan.error,
+      };
     }
     const result = await runSetupInferenceTest({
       plan,
