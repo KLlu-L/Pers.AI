@@ -11,6 +11,8 @@ import {
   type HostedOfficialExternalPluginCatalogSnapshotStore,
   type OfficialExternalPluginCatalogEntry,
   type OfficialExternalPluginCatalogFeed,
+  DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV,
+  DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV,
   getOfficialExternalPluginCatalogEntry,
   getOfficialExternalPluginCatalogManifest,
   isOfficialExternalPluginCatalogFeed,
@@ -72,12 +74,14 @@ function createInMemoryHostedCatalogSnapshotStore(
 function hostedCatalogFeed(params: {
   sequence: number;
   pluginName: string;
+  expiresAt?: string;
 }): OfficialExternalPluginCatalogFeed {
   const pluginId = params.pluginName.replace(/^@[^/]+\//u, "");
   return {
     schemaVersion: 1,
     id: "openclaw-official-external-plugins",
     generatedAt: `2026-06-22T00:00:${String(params.sequence).padStart(2, "0")}.000Z`,
+    expiresAt: params.expiresAt ?? "2099-01-01T00:00:00.000Z",
     sequence: params.sequence,
     entries: [
       {
@@ -143,6 +147,7 @@ function signedCatalogConfig(publicKeyPem: string): HostedCatalogConfig {
     feeds: {
       acme: {
         url: "https://packages.acme.example/openclaw/feed",
+        feedId: "openclaw-official-external-plugins",
         verification: {
           mode: "signed",
           keys: [{ keyId: "acme-root", publicKey: publicKeyPem }],
@@ -185,6 +190,12 @@ function signedHostedCatalogSnapshot(params: {
         }
       : {}),
   };
+}
+
+function dsseResponse(body: BodyInit | null, init: ResponseInit = {}): Response {
+  const headers = new Headers(init.headers);
+  headers.set("content-type", "application/vnd.dsse+json");
+  return new Response(body, { ...init, headers });
 }
 
 describe("official external plugin catalog", () => {
@@ -326,6 +337,128 @@ describe("official external plugin catalog", () => {
         entries: [],
       }),
     ).toBe(true);
+  });
+
+  it("verifies the default ClawHub profile with injected trust anchors", async () => {
+    const feed = {
+      ...hostedCatalogFeed({ sequence: 12, pluginName: "@openclaw/default-signed" }),
+      id: "clawhub-official",
+    };
+    const signed = signedHostedCatalogFeed({ feed });
+    const fetchImpl = vi.fn(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("accept")).toBe("application/vnd.dsse+json");
+      expect(headers.has("if-modified-since")).toBe(false);
+      return dsseResponse(signed.body, { status: 200 });
+    });
+
+    const result = await loadHostedCatalog({
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]: "acme-root",
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV]:
+          signed.publicKeyPem,
+      },
+      ifModifiedSince: "Mon, 22 Jun 2026 00:00:00 GMT",
+      fetchImpl,
+      snapshotStore: null,
+    });
+
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(result.source).toBe("hosted");
+    expect(result.feed?.id).toBe("clawhub-official");
+    expect(result.trust).toMatchObject({ mode: "signed", signedBy: "acme-root" });
+  });
+
+  it("preserves default ClawHub trust when the built-in profile is customized", async () => {
+    const feed = {
+      ...hostedCatalogFeed({ sequence: 12, pluginName: "@openclaw/default-configured" }),
+      id: "clawhub-official",
+    };
+    const signed = signedHostedCatalogFeed({ feed });
+    const result = await loadHostedCatalog({
+      catalogConfig: {
+        feeds: {
+          "clawhub-public": {
+            url: "https://clawhub.ai/v1/feeds/plugins",
+            feedId: "clawhub-official",
+          },
+        },
+      },
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]: "acme-root",
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV]:
+          signed.publicKeyPem,
+      },
+      fetchImpl: vi.fn(async () => dsseResponse(signed.body, { status: 200 })),
+      snapshotStore: null,
+    });
+
+    expect(result.source).toBe("hosted");
+    expect(result.trust).toMatchObject({ mode: "signed", signedBy: "acme-root" });
+  });
+
+  it("allows an explicit unsigned downgrade of the default ClawHub profile", async () => {
+    const body = JSON.stringify({
+      ...hostedCatalogFeed({ sequence: 12, pluginName: "@openclaw/default-unsigned" }),
+      id: "clawhub-official",
+    });
+    const result = await loadHostedCatalog({
+      catalogConfig: {
+        feeds: {
+          "clawhub-public": {
+            url: "https://clawhub.ai/v1/feeds/plugins",
+            feedId: "clawhub-official",
+            verification: { mode: "unsigned" },
+          },
+        },
+      },
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]: "incomplete",
+      },
+      fetchImpl: vi.fn(async () => new Response(body, { status: 200 })),
+      snapshotStore: null,
+    });
+
+    expect(result.source).toBe("hosted");
+    expect(result.trust).toBeUndefined();
+  });
+
+  it("rejects a valid default-profile envelope for a different feed identity", async () => {
+    const signed = signedHostedCatalogFeed({
+      feed: hostedCatalogFeed({ sequence: 12, pluginName: "@openclaw/replayed" }),
+    });
+
+    const result = await loadHostedCatalog({
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]: "acme-root",
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV]:
+          signed.publicKeyPem,
+      },
+      fetchImpl: vi.fn(async () => dsseResponse(signed.body, { status: 200 })),
+      snapshotStore: null,
+    });
+
+    expect(result.source).toBe("bundled-fallback");
+    expect(result.entries).toEqual([]);
+    expect(result.error).toContain(
+      'feed id "openclaw-official-external-plugins" did not match expected "clawhub-official"',
+    );
+  });
+
+  it("fails closed before fetch when default ClawHub trust env is incomplete", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    const result = await loadHostedCatalog({
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]: "acme-root",
+      },
+      fetchImpl,
+      snapshotStore: null,
+    });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.source).toBe("bundled-fallback");
+    expect(result.entries).toEqual([]);
+    expect(result.error).toContain("requires both key id and public key env vars");
   });
 
   it("loads schema-v2 marketplace entries and gates installs by state and trust", async () => {
@@ -645,7 +778,7 @@ describe("official external plugin catalog", () => {
     const accepted = await loadHostedCatalog({
       feedProfile: "acme",
       catalogConfig,
-      fetchImpl: vi.fn(async () => new Response(newer.body, { status: 200 })),
+      fetchImpl: vi.fn(async () => dsseResponse(newer.body, { status: 200 })),
       now: () => new Date("2026-06-22T00:00:10.000Z"),
       snapshotStore,
     });
@@ -665,7 +798,7 @@ describe("official external plugin catalog", () => {
     const rolledBack = await loadHostedCatalog({
       feedProfile: "acme",
       catalogConfig,
-      fetchImpl: vi.fn(async () => new Response(older.body, { status: 200 })),
+      fetchImpl: vi.fn(async () => dsseResponse(older.body, { status: 200 })),
       now: () => new Date("2026-06-22T00:00:11.000Z"),
       snapshotStore,
     });
@@ -689,7 +822,7 @@ describe("official external plugin catalog", () => {
     const result = await loadHostedCatalog({
       feedProfile: "acme",
       catalogConfig: signedCatalogConfig(malformed.publicKeyPem),
-      fetchImpl: vi.fn(async () => new Response(malformed.body, { status: 200 })),
+      fetchImpl: vi.fn(async () => dsseResponse(malformed.body, { status: 200 })),
       snapshotStore: createInMemoryHostedCatalogSnapshotStore(),
     });
 
@@ -722,7 +855,7 @@ describe("official external plugin catalog", () => {
     const rejected = await loadHostedCatalog({
       feedProfile: "acme",
       catalogConfig: signedCatalogConfig(lower.publicKeyPem),
-      fetchImpl: vi.fn(async () => new Response(lower.body, { status: 200 })),
+      fetchImpl: vi.fn(async () => dsseResponse(lower.body, { status: 200 })),
       snapshotStore,
     });
 
@@ -732,7 +865,7 @@ describe("official external plugin catalog", () => {
     const result = await loadHostedCatalog({
       feedProfile: "acme",
       catalogConfig: signedCatalogConfig(valid.publicKeyPem),
-      fetchImpl: vi.fn(async () => new Response(valid.body, { status: 200 })),
+      fetchImpl: vi.fn(async () => dsseResponse(valid.body, { status: 200 })),
       snapshotStore,
     });
 
@@ -757,7 +890,7 @@ describe("official external plugin catalog", () => {
     const result = await loadHostedCatalog({
       feedProfile: "acme",
       catalogConfig: signedCatalogConfig(candidate.publicKeyPem),
-      fetchImpl: vi.fn(async () => new Response(candidate.body, { status: 200 })),
+      fetchImpl: vi.fn(async () => dsseResponse(candidate.body, { status: 200 })),
       snapshotStore,
     });
 
@@ -781,7 +914,7 @@ describe("official external plugin catalog", () => {
     const unsigned = await loadHostedCatalog({
       feedProfile: "acme",
       catalogConfig,
-      fetchImpl: vi.fn(async () => new Response(unsignedBody, { status: 200 })),
+      fetchImpl: vi.fn(async () => dsseResponse(unsignedBody, { status: 200 })),
       snapshotStore: createInMemoryHostedCatalogSnapshotStore(),
     });
 
@@ -831,6 +964,216 @@ describe("official external plugin catalog", () => {
     }
   });
 
+  it("fails closed when a signed feed response does not use the DSSE media type", async () => {
+    const signed = signedHostedCatalogFeed({
+      feed: hostedCatalogFeed({ sequence: 8, pluginName: "@openclaw/wrong-media-type" }),
+    });
+    const result = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig: signedCatalogConfig(signed.publicKeyPem),
+      fetchImpl: vi.fn(
+        async () =>
+          new Response(signed.body, {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+      snapshotStore: createInMemoryHostedCatalogSnapshotStore(),
+    });
+
+    expect(result.source).toBe("bundled-fallback");
+    expect(result.entries).toEqual([]);
+    expect(result.error).toContain("must use application/vnd.dsse+json");
+  });
+
+  it("rejects expired signed feeds and keeps expired snapshots visible but not installable", async () => {
+    const feed = {
+      ...hostedCatalogFeed({
+        sequence: 8,
+        pluginName: "@openclaw/expiring",
+        expiresAt: "2026-06-22T00:01:00.000Z",
+      }),
+      entries: [
+        {
+          id: "@openclaw/expiring",
+          name: "@openclaw/expiring",
+          type: "plugin",
+          state: "available",
+          publisher: { id: "openclaw", trust: "official" },
+          install: {
+            candidates: [
+              { sourceRef: "acme-npm", package: "@openclaw/expiring", version: "1.0.0" },
+            ],
+          },
+        },
+      ],
+    } satisfies OfficialExternalPluginCatalogFeed;
+    const signed = signedHostedCatalogFeed({ feed });
+    const catalogConfig = signedCatalogConfig(signed.publicKeyPem);
+    const snapshotStore = createInMemoryHostedCatalogSnapshotStore();
+    const seeded = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig,
+      fetchImpl: vi.fn(async () =>
+        dsseResponse(signed.body, { status: 200, headers: { etag: '"expiring"' } }),
+      ),
+      now: () => new Date("2026-06-22T00:00:30.000Z"),
+      snapshotStore,
+    });
+    expect(seeded.source).toBe("hosted");
+    expect(
+      resolveOfficialExternalPluginInstall(seeded.entries[0]!, { catalogConfig }),
+    ).not.toBeNull();
+
+    const expiredFresh = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig,
+      fetchImpl: vi.fn(async () => dsseResponse(signed.body, { status: 200 })),
+      now: () => new Date("2026-06-22T00:01:01.000Z"),
+      snapshotStore: null,
+    });
+    expect(expiredFresh.source).toBe("bundled-fallback");
+    expect(expiredFresh.entries).toEqual([]);
+    expect(expiredFresh.error).toContain("signed feed expired");
+
+    const expiredSnapshot = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig,
+      ifNoneMatch: '"expiring"',
+      fetchImpl: vi.fn(
+        async () => new Response(null, { status: 304, headers: { etag: '"expiring"' } }),
+      ),
+      now: () => new Date("2026-06-22T00:01:01.000Z"),
+      snapshotStore,
+    });
+    expect(expiredSnapshot.source).toBe("hosted-snapshot");
+    expect(expiredSnapshot.entries).toHaveLength(1);
+    expect(expiredSnapshot.entries[0]).toMatchObject({
+      id: "@openclaw/expiring",
+      state: "unavailable",
+    });
+    expect(expiredSnapshot.entries[0]?.install).toBeUndefined();
+    expect(expiredSnapshot.feed.entries[0]?.install).toBeUndefined();
+    expect(
+      resolveOfficialExternalPluginInstall(expiredSnapshot.entries[0]!, { catalogConfig }),
+    ).toBeNull();
+    expect(expiredSnapshot.error).toContain("signed feed expired");
+
+    const expiredOffline = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig,
+      offline: true,
+      now: () => new Date("2026-06-22T00:01:01.000Z"),
+      snapshotStore,
+    });
+    expect(expiredOffline.source).toBe("hosted-snapshot");
+    expect(expiredOffline.entries[0]).toMatchObject({ state: "unavailable" });
+    expect(expiredOffline.error).toContain("signed feed expired");
+
+    const expiredAfterError = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig,
+      fetchImpl: vi.fn(async () => new Response(null, { status: 503 })),
+      now: () => new Date("2026-06-22T00:01:01.000Z"),
+      snapshotStore,
+    });
+    expect(expiredAfterError.source).toBe("hosted-snapshot");
+    expect(expiredAfterError.entries[0]).toMatchObject({ state: "unavailable" });
+    expect(expiredAfterError.error).toContain("signed feed expired");
+  });
+
+  it("rejects signed feeds whose expiry does not follow generation", async () => {
+    const signed = signedHostedCatalogFeed({
+      feed: hostedCatalogFeed({
+        sequence: 8,
+        pluginName: "@openclaw/invalid-expiry",
+        expiresAt: "2026-06-21T23:59:59.000Z",
+      }),
+    });
+    const result = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig: signedCatalogConfig(signed.publicKeyPem),
+      fetchImpl: vi.fn(async () => dsseResponse(signed.body, { status: 200 })),
+      now: () => new Date("2026-06-22T00:00:30.000Z"),
+      snapshotStore: null,
+    });
+
+    expect(result.source).toBe("bundled-fallback");
+    expect(result.entries).toEqual([]);
+    expect(result.error).toContain("expiresAt must be later than generatedAt");
+  });
+
+  it("rejects impossible ISO calendar dates in signed feed expiry", async () => {
+    const signed = signedHostedCatalogFeed({
+      feed: hostedCatalogFeed({
+        sequence: 8,
+        pluginName: "@openclaw/invalid-expiry-date",
+        expiresAt: "2026-02-30T00:00:00.000Z",
+      }),
+    });
+    const result = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig: signedCatalogConfig(signed.publicKeyPem),
+      fetchImpl: vi.fn(async () => dsseResponse(signed.body, { status: 200 })),
+      now: () => new Date("2026-02-22T00:00:30.000Z"),
+      snapshotStore: null,
+    });
+
+    expect(result.source).toBe("bundled-fallback");
+    expect(result.error).toContain("requires a valid expiresAt value");
+  });
+
+  it("uses legacy signed snapshots for rollback state without preserving install authority", async () => {
+    const legacyFeed = hostedCatalogFeed({ sequence: 8, pluginName: "@openclaw/legacy" });
+    delete legacyFeed.expiresAt;
+    const legacy = signedHostedCatalogFeed({ feed: legacyFeed });
+    const newer = signedHostedCatalogFeed({
+      feed: hostedCatalogFeed({ sequence: 9, pluginName: "@openclaw/current" }),
+      privateKeyPem: legacy.privateKeyPem,
+    });
+    const url = "https://packages.acme.example/openclaw/feed";
+    const snapshotStore = createInMemoryHostedCatalogSnapshotStore([
+      {
+        body: legacy.body,
+        metadata: {
+          url,
+          status: 200,
+          checksum: `sha256:${crypto.createHash("sha256").update(legacy.body).digest("hex")}`,
+        },
+        savedAt: "2026-06-22T00:00:08.000Z",
+        trust: {
+          mode: "signed",
+          signedBy: "acme-root",
+          signatureCount: 1,
+          threshold: 1,
+          verifiedAt: "2026-06-22T00:00:08.000Z",
+        },
+      },
+    ]);
+    const catalogConfig = signedCatalogConfig(legacy.publicKeyPem);
+
+    const stale = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig,
+      offline: true,
+      snapshotStore,
+    });
+    expect(stale.source).toBe("hosted-snapshot");
+    expect(stale.entries[0]).toMatchObject({ name: "@openclaw/legacy", state: "unavailable" });
+    expect(resolveOfficialExternalPluginInstall(stale.entries[0]!, { catalogConfig })).toBeNull();
+    expect(stale.error).toContain("has no expiresAt");
+
+    const updated = await loadHostedCatalog({
+      feedProfile: "acme",
+      catalogConfig,
+      fetchImpl: vi.fn(async () => dsseResponse(newer.body, { status: 200 })),
+      now: () => new Date("2026-06-22T00:00:30.000Z"),
+      snapshotStore,
+    });
+    expect(updated.source).toBe("hosted");
+    expect(updated.entries.map((entry) => entry.name)).toEqual(["@openclaw/current"]);
+  });
+
   it.each([
     [
       "off-allowlist hosts",
@@ -874,7 +1217,7 @@ describe("official external plugin catalog", () => {
       feedProfile: "acme",
       feedUrl: "https://clawhub.ai/v1/feeds/plugins",
       catalogConfig: signedCatalogConfig(signed.publicKeyPem),
-      fetchImpl: vi.fn(async () => new Response(unsignedBody, { status: 200 })),
+      fetchImpl: vi.fn(async () => dsseResponse(unsignedBody, { status: 200 })),
       snapshotStore: null,
     });
 
@@ -928,7 +1271,7 @@ describe("official external plugin catalog", () => {
   it("enforces hosted checksum and response-size limits", async () => {
     const validBody = JSON.stringify({
       schemaVersion: 1,
-      id: "openclaw-official-external-plugins",
+      id: "clawhub-official",
       generatedAt: "2026-06-22T00:00:01.000Z",
       sequence: 1,
       entries: [],
@@ -979,7 +1322,7 @@ describe("official external plugin catalog", () => {
     const snapshotStore = createInMemoryHostedCatalogSnapshotStore();
     const body = JSON.stringify({
       schemaVersion: 1,
-      id: "openclaw-official-external-plugins",
+      id: "clawhub-official",
       generatedAt: "2026-06-22T00:00:01.000Z",
       sequence: 1,
       entries: [],
