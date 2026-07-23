@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 // Covers exec approvals store socket interactions.
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -299,6 +300,39 @@ describe("exec approvals store helpers", () => {
         await once(child, "exit");
       }
     }
+  });
+
+  it("releases async locks across descriptor and pathname identity drift", async () => {
+    const dir = createHomeDir();
+    ensureExecApprovals();
+    const lockPath = `${approvalsFilePath(dir)}.lock`;
+    const realLstat = fsp.lstat.bind(fsp);
+    let identityDriftObserved = false;
+    const lstatSpy = vi.spyOn(fsp, "lstat").mockImplementation(async (...args) => {
+      const stat = await realLstat(...args);
+      if (String(args[0]) !== lockPath) {
+        return stat;
+      }
+      identityDriftObserved = true;
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+        ino: typeof stat.ino === "bigint" ? stat.ino + 1n : stat.ino + 1,
+      });
+    });
+
+    try {
+      await updateExecApprovals({
+        update: (file) => ({
+          ...file,
+          defaults: { ...file.defaults, security: "allowlist" },
+        }),
+      });
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    expect(identityDriftObserved).toBe(true);
+    expect(fs.existsSync(lockPath)).toBe(false);
+    expect(loadExecApprovals().defaults?.security).toBe("allowlist");
   });
 
   it("keeps custom-state approvals independent from the default state", async () => {
